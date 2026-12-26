@@ -26,6 +26,12 @@ def _int16(text):
 
 
 def list_devices(root="/sys/bus/usb/devices"):
+    if os.name == "nt":
+        return _list_windows()
+    return _list_sysfs(root)
+
+
+def _list_sysfs(root):
     if not os.path.isdir(root):
         return []
     devices = []
@@ -62,6 +68,68 @@ def list_devices(root="/sys/bus/usb/devices"):
                 "manufacturer": _read(os.path.join(path, "manufacturer"))[:80],
                 "product": _read(os.path.join(path, "product"))[:80],
                 "device_class": device_class,
+                "interfaces": interfaces,
+            }
+        )
+    return devices
+
+
+def _list_windows():
+    """用 PowerShell 读当前插着的 USB 设备。不抓键盘报文。"""
+    import json
+    import subprocess
+
+    script = (
+        "Get-PnpDevice -PresentOnly | "
+        "Where-Object { $_.InstanceId -like 'USB*' -or $_.InstanceId -like 'USBSTOR*' } | "
+        "Select-Object InstanceId, FriendlyName, Class | ConvertTo-Json -Compress"
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    text = (done.stdout or "").strip()
+    if not text:
+        return []
+    try:
+        rows = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(rows, dict):
+        rows = [rows]
+    devices = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        instance = str(row.get("InstanceId") or "")
+        name = str(row.get("FriendlyName") or "USB 设备")[:80]
+        kind = str(row.get("Class") or "")
+        vendor, product = "0x0000", "0x0000"
+        upper = instance.upper()
+        if "VID_" in upper and "PID_" in upper:
+            vendor = _hex_id(upper.split("VID_", 1)[1][:4])
+            product = _hex_id(upper.split("PID_", 1)[1][:4])
+        interfaces = []
+        if kind in ("Keyboard", "HIDClass") or "键盘" in name:
+            interfaces.append({"class": 3, "subclass": 1, "protocol": 1})
+        if kind in ("DiskDrive", "WPD") or "USBSTOR" in upper:
+            interfaces.append({"class": 8, "subclass": 6, "protocol": 80})
+        if kind == "Net" or "网卡" in name:
+            interfaces.append({"class": 2, "subclass": 6, "protocol": 0})
+        devices.append(
+            {
+                "id": instance[:120],
+                "vendor_id": vendor,
+                "product_id": product,
+                "manufacturer": "",
+                "product": name,
+                "device_class": interfaces[0]["class"] if interfaces else 0,
                 "interfaces": interfaces,
             }
         )
