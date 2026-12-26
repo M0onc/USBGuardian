@@ -10,10 +10,11 @@ if [[ "$(id -u)" -ne 0 && "$PREFIX" == "/opt/usbguardian" ]]; then
   exit 1
 fi
 
-install -d "$PREFIX/core" "$PREFIX/config" "$PREFIX/logs"
+install -d "$PREFIX/core" "$PREFIX/control" "$PREFIX/config" "$PREFIX/logs" "$PREFIX/data"
 install -m 0644 "$ROOT/main.py" "$PREFIX/main.py"
 install -m 0644 "$ROOT/core/"*.py "$PREFIX/core/"
-install -m 0644 "$ROOT/config/rules.json" "$ROOT/config/settings.yaml" "$ROOT/config/mac_whitelist.txt" "$PREFIX/config/"
+install -m 0644 "$ROOT/control/"*.py "$ROOT/control/"*.html "$PREFIX/control/"
+install -m 0644 "$ROOT/config/rules.json" "$ROOT/config/settings.yaml" "$ROOT/config/mac_whitelist.txt" "$ROOT/config/control.json" "$PREFIX/config/"
 install -d "$UNIT_DIR"
 cat > "$UNIT_DIR/usbguardian.service" <<EOF
 [Unit]
@@ -22,6 +23,7 @@ After=local-fs.target
 
 [Service]
 Type=simple
+User=root
 ExecStart=/usr/bin/python3 $PREFIX/main.py --watch
 WorkingDirectory=$PREFIX
 Restart=on-failure
@@ -39,3 +41,18 @@ else
   echo "文件已安装到 $PREFIX"
   echo "当前不是 root 或没有 systemctl，未启动服务。"
 fi
+
+python3 - "$PREFIX" <<'PY'
+import secrets, sys
+sys.path.insert(0, sys.argv[1])
+from control.guard import load_record, save_record
+from core.passwords import make_record
+record = load_record() or {}
+if record.get("adminHash"):
+    print("root 口令已经设置，保持不变。")
+else:
+    password = secrets.token_urlsafe(12)
+    save_record(make_record(password))
+    print("root 管理员口令（只显示这一次）：" + password)
+    print("卸载控制端必须输入这组口令。")
+PY

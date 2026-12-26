@@ -14,9 +14,9 @@ fi
 if [[ ! -f "$PREFIX/data/uninstall.ok" ]]; then
   if [[ -z "${USBG_ADMIN_PASSWORD:-}" ]]; then
     printf "root 管理员口令："
-    stty -echo
+    stty -echo || true
     read -r USBG_ADMIN_PASSWORD
-    stty echo
+    stty echo || true
     printf "\n"
   fi
   printf "%s\n" "$USBG_ADMIN_PASSWORD" | python3 "$PREFIX/control/guard.py" --unlock
