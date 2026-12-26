@@ -28,7 +28,42 @@ After=local-fs.target
 [Service]
 Type=simple
 User=root
+Environment=UG_ROOT=$PREFIX
 ExecStart=$PREFIX/usbguardian watch
+WorkingDirectory=$PREFIX
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > "$UNIT_DIR/usbguardian-control.service" <<EOF
+[Unit]
+Description=USBGuardian 控制端
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=UG_ROOT=$PREFIX
+ExecStart=$PREFIX/usbguardian control --listen 0.0.0.0:8787
+WorkingDirectory=$PREFIX
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > "$UNIT_DIR/usbguardian-agent.service" <<EOF
+[Unit]
+Description=USBGuardian 终端
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=UG_ROOT=$PREFIX
+ExecStart=$PREFIX/usbguardian agent
 WorkingDirectory=$PREFIX
 Restart=on-failure
 RestartSec=3
@@ -41,6 +76,8 @@ if [[ "$(id -u)" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable --now usbguardian.service
   echo "服务已启动。日志：$PREFIX/logs/detection.log"
+  echo "本机监视已启用。控制端：sudo systemctl enable --now usbguardian-control"
+  echo "终端：先改 config/agent.json，再 sudo systemctl enable --now usbguardian-agent"
 else
   echo "文件已安装到 $PREFIX"
   echo "当前不是 root 或没有 systemctl，未启动服务。"

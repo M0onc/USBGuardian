@@ -1,0 +1,15 @@
+[Unit]
+Description=USBGuardian 控制端
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=UG_ROOT=/opt/usbguardian
+ExecStart=/opt/usbguardian/usbguardian control --listen 0.0.0.0:8787
+WorkingDirectory=/opt/usbguardian
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

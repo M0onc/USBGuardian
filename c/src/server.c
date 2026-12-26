@@ -362,13 +362,18 @@ static void page(int fd) {
         "<form id=f><input id=pw type=password placeholder=root口令 style=\"min-height:44px;width:100%\">"
         "<button style=\"min-height:44px;margin-top:8px\">进入</button></form>"
         "<div id=box style=\"display:none\">"
+        "<h2>规则</h2>"
         "<p>高危速率 <input id=rate value=30 style=\"width:4em\"> 报文上限 <input id=pkt value=64 style=\"width:4em\"></p>"
         "<p>允许厂商 <input id=vendors value=\"0x0781,0x090c\" style=\"width:100%\"></p>"
         "<p>关闭规则 <input id=off placeholder=\"R004,H032\" style=\"width:100%\"></p>"
         "<button id=push type=button style=\"min-height:44px\">下发规则</button>"
+        "<h2>终端</h2><div id=agents>还没有终端</div>"
         "<p>终端 ID <input id=agent style=\"width:12em\"> "
         "<button type=button data-k=rescan>复查</button> <button type=button data-k=vuln-scan>基线</button> "
         "<button type=button data-k=fw-audit>防火墙</button> <button type=button data-k=screenshot>截图</button></p>"
+        "<h2>告警</h2><pre id=alerts>没有告警</pre>"
+        "<h2>任务</h2><pre id=tasks>没有任务</pre>"
+        "<h2>检查结果</h2><pre id=findings>没有检查结果</pre>"
         "</div><pre id=out></pre>"
         "<script>const o=document.getElementById('out');let token='';"
         "function split(v){return v.split(',').map(s=>s.trim()).filter(Boolean);}"
@@ -376,19 +381,31 @@ static void page(int fd) {
         "const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},"
         "body:JSON.stringify({username:'root',password:document.getElementById('pw').value})});"
         "const d=await r.json(); if(!r.ok){o.textContent=d.error||'口令不对';return;} token=d.token;"
-        "document.getElementById('box').style.display='block'; load();};"
-        "async function load(){const r=await fetch('/api/overview',{headers:{'X-Admin-Token':token}});"
-        "const d=await r.json(); o.textContent=JSON.stringify(d,null,2);}"
+        "document.getElementById('box').style.display='block';"
+        "const pr=await fetch('/api/rules',{headers:{'X-Admin-Token':token}}); if(pr.ok){const p=await pr.json();"
+        "if(p.rateHigh)document.getElementById('rate').value=p.rateHigh;"
+        "if(p.packetMax)document.getElementById('pkt').value=p.packetMax;"
+        "if(p.allowVendors)document.getElementById('vendors').value=p.allowVendors.join(',');"
+        "if(p.disabled)document.getElementById('off').value=p.disabled.join(',');} load();};"
+        "async function load(){const r=await fetch('/api/overview',{headers:{'X-Admin-Token':token}}); const d=await r.json();"
+        "const ag=document.getElementById('agents'); ag.textContent='';"
+        "if(!d.agents||!d.agents.length){ag.textContent='还没有终端';}"
+        "else d.agents.forEach(function(a){const b=document.createElement('button'); b.type='button';"
+        "b.textContent=(a.hostname||a.id)+' '+(a.lastSeen||''); b.style.marginRight='8px';"
+        "b.onclick=function(){document.getElementById('agent').value=a.id;}; ag.appendChild(b);});"
+        "document.getElementById('alerts').textContent=(d.alerts&&d.alerts.length)?d.alerts.slice(-12).map(a=>a.risk+' '+a.ruleId+' '+a.evidence).join('\\n'):'没有告警';"
+        "document.getElementById('tasks').textContent=(d.tasks&&d.tasks.length)?d.tasks.slice(-8).map(t=>t.id+' '+t.kind+' '+t.status+' '+(t.detail||'')).join('\\n'):'没有任务';"
+        "document.getElementById('findings').textContent=(d.findings&&d.findings.length)?d.findings.map(f=>f.agentId+'\\n'+f.text).join('\\n'):'没有检查结果';}"
         "document.getElementById('push').onclick=async()=>{"
         "const body={rateHigh:Number(document.getElementById('rate').value),rateMedium:16,"
         "packetMax:Number(document.getElementById('pkt').value),allowVendors:split(document.getElementById('vendors').value),"
         "disabled:split(document.getElementById('off').value)};"
         "const r=await fetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':token},"
-        "body:JSON.stringify(body)}); const d=await r.json(); o.textContent=JSON.stringify(d,null,2);};"
+        "body:JSON.stringify(body)}); const d=await r.json(); o.textContent=r.ok?'规则已下发':(d.error||'下发失败');};"
         "document.querySelectorAll('[data-k]').forEach(b=>b.onclick=async()=>{"
         "const r=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':token},"
         "body:JSON.stringify({kind:b.dataset.k,agentId:document.getElementById('agent').value})});"
-        "const d=await r.json(); o.textContent=JSON.stringify(d,null,2);});"
+        "const d=await r.json(); o.textContent=r.ok?('任务 '+d.taskId):(d.error||'没有发出去');});"
         "setInterval(()=>{if(token)load();},5000);"
         "</script></body></html>";
     char head[160];
@@ -782,6 +799,32 @@ static int http_post(const char *base, const char *path, const char *token, cons
     return code;
 }
 
+static void agent_wait(int interval) {
+    unsigned sec = (unsigned)(interval < 2 ? 2 : interval);
+#ifdef _WIN32
+    Sleep(sec * 1000);
+#else
+    sleep(sec);
+#endif
+}
+
+static size_t append_json_str(char *out, size_t cap, size_t k, const char *text) {
+    if (k + 2 >= cap) return k;
+    out[k++] = '"';
+    for (const unsigned char *p = (const unsigned char *)(text ? text : ""); *p && k + 8 < cap; p++) {
+        if (*p == '"' || *p == '\\') {
+            out[k++] = '\\';
+            out[k++] = (char)*p;
+        } else if (*p < 0x20) {
+            k += (size_t)snprintf(out + k, cap - k, "\\u%04x", *p);
+        } else {
+            out[k++] = (char)*p;
+        }
+    }
+    if (k < cap) out[k++] = '"';
+    return k;
+}
+
 static int run_task(const char *kind, char *detail, size_t detail_n, char *findings, size_t findings_n) {
     findings[0] = 0;
     if (strcmp(kind, "rescan") == 0) {
@@ -854,8 +897,10 @@ int ug_cmd_agent(int argc, char **argv) {
             snprintf(req, sizeof req, "{\"hostname\":\"%s\",\"os\":\"c-agent\",\"enrollKey\":\"%s\"}", host, key);
             int code = http_post(base, "/api/enroll", "", "", req, resp, sizeof resp);
             if (code != 200) {
-                fprintf(stderr, "登记失败 %d %s\n", code, resp);
-                return 1;
+                fprintf(stderr, "登记失败 %d，%u 秒后重试\n", code, (unsigned)(interval < 2 ? 2 : interval));
+                if (once) return 1;
+                agent_wait(interval);
+                continue;
             }
             char *mark = strstr(resp, "\"token\":\"");
             if (!mark) return 1;
@@ -893,16 +938,28 @@ int ug_cmd_agent(int argc, char **argv) {
         if (!report) return 1;
         size_t k = 0;
         k += (size_t)snprintf(report + k, 32768 - k, "{\"devices\":[");
-        for (int i = 0; i < count && k < 30000; i++) {
+        for (int i = 0; i < count && k + 256 < 30000; i++) {
+            k += (size_t)snprintf(report + k, 32768 - k, "%s{\"id\":", i ? "," : "");
+            k = append_json_str(report, 32768, k, devices[i].id);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"vendorId\":");
+            k = append_json_str(report, 32768, k, devices[i].vendor);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"productId\":");
+            k = append_json_str(report, 32768, k, devices[i].product);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"name\":");
+            k = append_json_str(report, 32768, k, devices[i].name);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"manufacturer\":");
+            k = append_json_str(report, 32768, k, devices[i].manufacturer);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"serial\":");
+            k = append_json_str(report, 32768, k, devices[i].serial);
             k += (size_t)snprintf(report + k, 32768 - k,
-                                  "%s{\"id\":\"%s\",\"vendorId\":\"%s\",\"productId\":\"%s\",\"name\":\"%s\","
-                                  "\"manufacturer\":\"%s\",\"serial\":\"%s\",\"class\":%d,\"subclass\":%d,\"protocol\":%d,"
-                                  "\"configs\":%d,\"speed\":\"%s\",\"inputRate\":%d,\"packetSize\":%d,\"sectorSize\":%d,"
-                                  "\"mac\":\"%s\",\"interfaces\":[",
-                                  i ? "," : "", devices[i].id, devices[i].vendor, devices[i].product, devices[i].name,
-                                  devices[i].manufacturer, devices[i].serial, devices[i].dev_class, devices[i].dev_subclass,
-                                  devices[i].dev_protocol, devices[i].num_configs, devices[i].speed, devices[i].input_rate,
-                                  devices[i].packet_size, devices[i].sector_size, devices[i].mac);
+                                  ",\"class\":%d,\"subclass\":%d,\"protocol\":%d,\"configs\":%d,\"speed\":",
+                                  devices[i].dev_class, devices[i].dev_subclass, devices[i].dev_protocol,
+                                  devices[i].num_configs);
+            k = append_json_str(report, 32768, k, devices[i].speed);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"inputRate\":%d,\"packetSize\":%d,\"sectorSize\":%d,\"mac\":",
+                                  devices[i].input_rate, devices[i].packet_size, devices[i].sector_size);
+            k = append_json_str(report, 32768, k, devices[i].mac);
+            k += (size_t)snprintf(report + k, 32768 - k, ",\"interfaces\":[");
             for (int j = 0; j < devices[i].iface_count; j++) {
                 k += (size_t)snprintf(report + k, 32768 - k, "%s{\"class\":%d,\"subclass\":%d,\"protocol\":%d}",
                                       j ? "," : "", devices[i].ifaces[j].cls, devices[i].ifaces[j].sub,
@@ -915,8 +972,11 @@ int ug_cmd_agent(int argc, char **argv) {
         int code = http_post(base, "/api/report", token, "", report, resp, sizeof resp);
         free(report);
         if (code != 200) {
-            fprintf(stderr, "上报失败 %d\n", code);
-            return 1;
+            fprintf(stderr, "上报失败 %d，稍后重试\n", code);
+            if (code == 401) token[0] = 0;
+            if (once) return 1;
+            agent_wait(interval);
+            continue;
         }
         int pulled = 0;
         while (pulled < 5) {
@@ -949,11 +1009,7 @@ int ug_cmd_agent(int argc, char **argv) {
         }
         if (!pulled) puts("没有待执行的任务");
         if (once) return 0;
-#ifdef _WIN32
-        Sleep(interval * 1000);
-#else
-        sleep((unsigned)(interval < 2 ? 2 : interval));
-#endif
+        agent_wait(interval);
     }
 }
 

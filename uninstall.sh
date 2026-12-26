@@ -24,7 +24,8 @@ fi
 if [[ "$(id -u)" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now usbguardian.service || true
   systemctl disable --now usbguardian-control.service || true
+  systemctl disable --now usbguardian-agent.service || true
 fi
-rm -f "$UNIT_DIR/usbguardian.service" "$UNIT_DIR/usbguardian-control.service"
+rm -f "$UNIT_DIR/usbguardian.service" "$UNIT_DIR/usbguardian-control.service" "$UNIT_DIR/usbguardian-agent.service"
 rm -rf "$PREFIX"
 echo "控制端已卸载"

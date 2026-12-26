@@ -1,0 +1,15 @@
+[Unit]
+Description=USBGuardian 终端
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=UG_ROOT=/opt/usbguardian
+ExecStart=/opt/usbguardian/usbguardian agent
+WorkingDirectory=/opt/usbguardian
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

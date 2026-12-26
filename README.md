@@ -147,16 +147,14 @@ UG_ROOT="$PWD" ./c/usbguardian agent
 
 第一次会登记，令牌写在 `data/agent-token.txt`。之后每 5 秒上报当前 USB 设备，并取走控制端下发的任务。控制端页面的总览里能看到这台终端的 ID。
 
-要开机就跑，可以另写一个 systemd 服务，把 `ExecStart` 换成 `agent`，不要和 `watch` 搞混：
+要开机就跑，安装脚本已经写好两个服务，默认不启动。先改 `/opt/usbguardian/config/agent.json`，再执行：
 
-```ini
-[Service]
-Type=simple
-User=root
-ExecStart=/opt/usbguardian/usbguardian agent
-WorkingDirectory=/opt/usbguardian
-Restart=on-failure
+```bash
+sudo systemctl enable --now usbguardian-control
+sudo systemctl enable --now usbguardian-agent
 ```
+
+`usbguardian-control` 监听 `0.0.0.0:8787`。只想给本机用时，改服务里的 `--listen`。终端连不上控制端时会等下一轮再试，不会直接退出。登记被拒绝时会清掉旧令牌再登记。
 
 `watch` 只写本机 `logs/detection.log`。`agent` 才连控制端。
 
