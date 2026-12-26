@@ -105,3 +105,46 @@ def self_test():
     )
     os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
     return 0 if ok else 1
+
+
+def watch(interval=2):
+    import signal
+    import time
+
+    stop = {"value": False}
+
+    def _stop(_signum, _frame):
+        stop["value"] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    config = load_config()
+    log_path = os.path.join(ROOT, config["paths"]["log_file"])
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    _write_event(log_path, "start", {"device": {"id": "host", "name": socket.gethostname(), "vendor_id": ""}}, [])
+    seen = set()
+    while not stop["value"]:
+        rules = load_rules()
+        current = set()
+        for device in list_devices():
+            obs, alerts = _alerts_for(device, rules)
+            device_id = obs["device"]["id"]
+            current.add(device_id)
+            if device_id not in seen:
+                _write_event(log_path, "insert", obs, alerts)
+        for device_id in seen - current:
+            _write_event(log_path, "remove", {"device": {"id": device_id, "name": device_id, "vendor_id": ""}}, [])
+        seen = current
+        for _ in range(max(1, int(interval * 10))):
+            if stop["value"]:
+                break
+            time.sleep(0.1)
+    return 0
+
+
+def _write_event(log_path, action, obs, alerts):
+    import json
+
+    line = {"time": _now(), "action": action, "device": obs.get("device", {}), "alerts": alerts}
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line, ensure_ascii=False) + "\n")
