@@ -113,7 +113,7 @@ void ug_derive(UgDevice *device) {
 
 static void add_alert(UgAlert *out, int *count, int max, const UgDevice *device, const char *id, const char *name,
                       const char *risk, const char *field, const char *desc, const char *evidence) {
-    if (*count >= max) return;
+    if (!ug_rule_on(id) || *count >= max) return;
     UgAlert *a = &out[*count];
     memset(a, 0, sizeof *a);
     copy_str(a->rule_id, sizeof a->rule_id, id);
@@ -127,7 +127,7 @@ static void add_alert(UgAlert *out, int *count, int max, const UgDevice *device,
 }
 
 static int vendor_allowed(const char *vendor) {
-    return strcmp(vendor, "0x0781") == 0 || strcmp(vendor, "0x090c") == 0;
+    return ug_vendor_ok(vendor);
 }
 
 int ug_mac_allowed(const char *root, const char *mac) {
@@ -146,6 +146,158 @@ int ug_mac_allowed(const char *root, const char *mac) {
     return ok;
 }
 
+static int has_cls(const UgDevice *device, int cls) {
+    if (device->dev_class == cls) return 1;
+    for (int i = 0; i < device->iface_count; i++)
+        if (device->ifaces[i].cls == cls) return 1;
+    return 0;
+}
+
+static int count_cls(const UgDevice *device, int cls) {
+    int n = 0;
+    for (int i = 0; i < device->iface_count; i++)
+        if (device->ifaces[i].cls == cls) n++;
+    return n;
+}
+
+static int hex_id(const char *text) {
+    if (!text || !text[0]) return -1;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) text += 2;
+    return (int)strtoul(text, NULL, 16);
+}
+
+static void more_usb_rules(const UgDevice *device, UgAlert *out, int *count, int max_out) {
+    char evidence[180];
+    if (device->dev_class == 255 || has_cls(device, 255)) {
+        snprintf(evidence, sizeof evidence, "%s 使用厂商自定义类", device->name);
+        add_alert(out, count, max_out, device, "R011", "厂商自定义类", "中危", "device.class",
+                  "设备或接口类是 255。", evidence);
+    }
+    if (device->has_keyboard && device->has_network) {
+        snprintf(evidence, sizeof evidence, "%s 同时是键盘和网卡", device->name);
+        add_alert(out, count, max_out, device, "R012", "键盘兼网卡", "高危", "interface.composite",
+                  "同一设备同时提供键盘和网络。", evidence);
+    }
+    if (has_cls(device, 224)) {
+        snprintf(evidence, sizeof evidence, "%s 带无线或 RNDIS 类", device->name);
+        add_alert(out, count, max_out, device, "R013", "无线或 RNDIS", "中危", "device.class",
+                  "出现类 224。", evidence);
+    }
+    int vid = hex_id(device->vendor);
+    if (device->vendor[0] && (vid == 0 || vid == 0xffff)) {
+        snprintf(evidence, sizeof evidence, "厂商 %s", device->vendor);
+        add_alert(out, count, max_out, device, "R014", "厂商号非法", "高危", "device.vendor_id",
+                  "厂商号是 0000 或 ffff。", evidence);
+    }
+    int pid = hex_id(device->product);
+    if (device->product[0] && (pid == 0 || pid == 0xffff)) {
+        snprintf(evidence, sizeof evidence, "产品 %s", device->product);
+        add_alert(out, count, max_out, device, "R040", "产品号非法", "中危", "device.product_id",
+                  "产品号是 0000 或 ffff。", evidence);
+    }
+    if (device->has_storage && !device->serial[0]) {
+        snprintf(evidence, sizeof evidence, "%s 没有序列号", device->name);
+        add_alert(out, count, max_out, device, "R015", "存储没有序列号", "低危", "device.serial",
+                  "存储设备没有序列号。", evidence);
+    }
+    if (!device->name[0] || strcmp(device->name, "未命名设备") == 0) {
+        add_alert(out, count, max_out, device, "R016", "没有产品名", "低危", "device.name",
+                  "设备没有产品字符串。", "产品名为空");
+    }
+    if (device->iface_count > 4) {
+        snprintf(evidence, sizeof evidence, "接口 %d 个", device->iface_count);
+        add_alert(out, count, max_out, device, "R017", "接口过多", "中危", "interface.count",
+                  "接口数量超过 4 个。", evidence);
+    }
+    if (device->iface_count >= 8) {
+        snprintf(evidence, sizeof evidence, "接口 %d 个", device->iface_count);
+        add_alert(out, count, max_out, device, "R038", "接口数量极多", "高危", "interface.count",
+                  "接口不少于 8 个。", evidence);
+    }
+    if (device->num_configs > 1) {
+        snprintf(evidence, sizeof evidence, "配置 %d 个", device->num_configs);
+        add_alert(out, count, max_out, device, "R018", "多个配置", "中危", "device.configurations",
+                  "设备带有多个配置描述符。", evidence);
+    }
+    for (int i = 0; i < device->iface_count; i++) {
+        if (device->ifaces[i].cls == 8 && device->ifaces[i].sub && device->ifaces[i].sub != 6) {
+            snprintf(evidence, sizeof evidence, "存储子类 %d", device->ifaces[i].sub);
+            add_alert(out, count, max_out, device, "R019", "存储子类异常", "中危", "storage.subclass",
+                      "大容量存储子类不是 SCSI。", evidence);
+            break;
+        }
+    }
+    for (int i = 0; i < device->iface_count; i++) {
+        int proto = device->ifaces[i].proto;
+        if (device->ifaces[i].cls == 8 && proto && proto != 80 && proto != 98) {
+            snprintf(evidence, sizeof evidence, "存储协议 %d", proto);
+            add_alert(out, count, max_out, device, "R020", "存储协议异常", "中危", "storage.protocol",
+                      "存储协议不是 Bulk-Only 或 UASP。", evidence);
+            break;
+        }
+    }
+    int mouse = 0, raw_hid = 0;
+    for (int i = 0; i < device->iface_count; i++) {
+        if (device->ifaces[i].cls == 3 && device->ifaces[i].proto == 2) mouse = 1;
+        if (device->ifaces[i].cls == 3 && device->ifaces[i].proto == 0) raw_hid = 1;
+    }
+    if (mouse && device->has_storage) {
+        snprintf(evidence, sizeof evidence, "%s 同时是鼠标和存储", device->name);
+        add_alert(out, count, max_out, device, "R021", "鼠标兼存储", "高危", "interface.composite",
+                  "同一设备同时是鼠标和存储。", evidence);
+    }
+    if (raw_hid && device->has_storage) {
+        snprintf(evidence, sizeof evidence, "%s 的 HID 不是启动协议", device->name);
+        add_alert(out, count, max_out, device, "R039", "非启动协议 HID 兼存储", "中危", "interface.protocol",
+                  "HID 不是启动协议，又带存储。", evidence);
+    }
+    if (has_cls(device, 1) && device->has_storage)
+        add_alert(out, count, max_out, device, "R022", "音频兼存储", "中危", "interface.composite",
+                  "同一设备同时是音频和存储。", device->name);
+    if (has_cls(device, 7))
+        add_alert(out, count, max_out, device, "R023", "USB 打印机", "低危", "device.class", "出现打印机类。", device->name);
+    if (has_cls(device, 11))
+        add_alert(out, count, max_out, device, "R024", "智能卡", "低危", "device.class", "出现智能卡类。", device->name);
+    if (has_cls(device, 14) && device->has_keyboard)
+        add_alert(out, count, max_out, device, "R025", "视频兼键盘", "中危", "interface.composite",
+                  "同一设备同时是视频和键盘。", device->name);
+    if (has_cls(device, 0xdc))
+        add_alert(out, count, max_out, device, "R026", "诊断设备", "高危", "device.class", "出现诊断设备类。", device->name);
+    if (has_cls(device, 0x11))
+        add_alert(out, count, max_out, device, "R027", "Billboard", "低危", "device.class", "出现 Billboard 类。", device->name);
+    if (has_cls(device, 9) && device->has_storage)
+        add_alert(out, count, max_out, device, "R028", "集线器兼存储", "中危", "interface.composite",
+                  "集线器类同时带存储。", device->name);
+    if (has_cls(device, 10) && !has_cls(device, 2))
+        add_alert(out, count, max_out, device, "R032", "CDC 数据缺少通信接口", "中危", "interface.class",
+                  "有数据类接口，却没有通信类。", device->name);
+    if (device->has_storage && !device->manufacturer[0])
+        add_alert(out, count, max_out, device, "R034", "存储没有厂商名", "低危", "device.manufacturer",
+                  "存储设备没有厂商字符串。", device->name);
+    if (device->has_keyboard && (strcmp(device->speed, "5000") == 0 || strcmp(device->speed, "10000") == 0)) {
+        snprintf(evidence, sizeof evidence, "速度 %s", device->speed);
+        add_alert(out, count, max_out, device, "R035", "超高速键盘", "中危", "device.speed",
+                  "键盘走 USB 3 超高速。", evidence);
+    }
+    if (count_cls(device, 2) + count_cls(device, 10) > 1)
+        add_alert(out, count, max_out, device, "R046", "多个网络接口", "中危", "interface.count",
+                  "同一设备有多个网络类接口。", device->name);
+    if (device->has_keyboard && device->packet_size > 0 && device->packet_size < 8) {
+        snprintf(evidence, sizeof evidence, "报文 %d 字节", device->packet_size);
+        add_alert(out, count, max_out, device, "R048", "键盘报文过短", "中危", "hid.packet_size",
+                  "键盘报文短于 8 字节启动协议。", evidence);
+    }
+    if (device->dev_class == 8 && device->dev_protocol == 255)
+        add_alert(out, count, max_out, device, "R053", "存储协议是厂商自定义", "高危", "storage.protocol",
+                  "设备类是存储，协议是 255。", device->name);
+    char label[360];
+    snprintf(label, sizeof label, "%s %s", device->name, device->manufacturer);
+    for (char *p = label; *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (strstr(label, "badusb") || strstr(label, "rubber") || strstr(label, "ducky") || strstr(label, "hak5"))
+        add_alert(out, count, max_out, device, "R044", "名字像攻击工具", "高危", "device.name",
+                  "名称里出现 ducky、rubber 或 badusb。", device->name);
+}
+
 int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int max_out) {
     int count = 0;
     char evidence[180];
@@ -154,14 +306,18 @@ int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int 
         add_alert(out, &count, max_out, device, "B001", "存储设备改成键盘", "高危", "interface.has_keyboard",
                   "同一接口先是存储，随后出现键盘。BadUSB 常这样重新枚举。", evidence);
     }
-    if (device->input_rate > 30) {
+    if (device->input_rate > ug_rate_high()) {
         snprintf(evidence, sizeof evidence, "输入速率 %d", device->input_rate);
         add_alert(out, &count, max_out, device, "R001", "键盘宏注入", "高危", "hid.input_rate",
-                  "键盘报文过大，或输入速率超过阈值。", evidence);
-    } else if (device->packet_size > 64) {
+                  "键盘输入速率超过下发阈值。", evidence);
+    } else if (device->has_keyboard && device->input_rate > ug_rate_medium()) {
+        snprintf(evidence, sizeof evidence, "输入速率 %d", device->input_rate);
+        add_alert(out, &count, max_out, device, "R047", "键盘输入偏快", "中危", "hid.input_rate",
+                  "键盘速率高于中危阈值，但还没到高危。", evidence);
+    } else if (device->packet_size > ug_packet_max()) {
         snprintf(evidence, sizeof evidence, "报文 %d 字节", device->packet_size);
-        add_alert(out, &count, max_out, device, "R001", "键盘宏注入", "中危", "hid.packet_size",
-                  "键盘报文过大，或输入速率超过阈值。", evidence);
+        add_alert(out, &count, max_out, device, "R009", "键盘报文过长", "中危", "hid.packet_size",
+                  "HID 报文大于下发的上限。", evidence);
     }
     if (device->has_storage && device->vendor[0] && !vendor_allowed(device->vendor)) {
         snprintf(evidence, sizeof evidence, "厂商 %s", device->vendor);
@@ -170,8 +326,12 @@ int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int 
     }
     if (device->has_storage && device->sector_size && device->sector_size != 512) {
         snprintf(evidence, sizeof evidence, "扇区 %d", device->sector_size);
-        add_alert(out, &count, max_out, device, "R002", "陌生存储设备", "中危", "storage.sector_size",
+        add_alert(out, &count, max_out, device, "R010", "扇区大小异常", "中危", "storage.sector_size",
                   "扇区大小不是 512。", evidence);
+        if (device->sector_size % 512 != 0) {
+            add_alert(out, &count, max_out, device, "R051", "扇区不是 512 的倍数", "中危", "storage.sector_size",
+                      "扇区大小不能被 512 整除。", evidence);
+        }
     }
     if (device->has_network && device->mac[0]) {
         /* R003 由 ug_eval_mac 按白名单文件补上。 */
@@ -196,6 +356,7 @@ int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int 
         add_alert(out, &count, max_out, device, "R007", "多个键盘接口", "高危", "interface.keyboard_count",
                   "同一设备暴露了多个键盘接口。", evidence);
     }
+    more_usb_rules(device, out, &count, max_out);
     if (device->keys[0]) {
         snprintf(evidence, sizeof evidence, "报文 %s", device->keys);
         add_alert(out, &count, max_out, device, "R008", "可疑键盘报文", "高危", "hid.report",
@@ -211,6 +372,23 @@ int ug_eval_mac(const UgDevice *device, const char *root, const UgDevice *previo
         snprintf(evidence, sizeof evidence, "MAC %s", device->mac);
         add_alert(out, &count, max_out, device, "R003", "未登记的 USB 网卡", "高危", "network.mac",
                   "USB 网卡的 MAC 不在白名单文件里。", evidence);
+    }
+    return count;
+}
+
+int ug_eval_fleet(const UgDevice *devs, int n, UgAlert *out, int max_out) {
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (!devs[i].vendor[0] || !devs[i].product[0]) continue;
+            if (strcmp(devs[i].vendor, devs[j].vendor) != 0 || strcmp(devs[i].product, devs[j].product) != 0) continue;
+            char evidence[180];
+            snprintf(evidence, sizeof evidence, "%s 和 %s 都是 %s:%s", devs[i].id, devs[j].id, devs[i].vendor,
+                     devs[i].product);
+            add_alert(out, &count, max_out, &devs[i], "R029", "重复的厂商和产品", "中危", "device.identity",
+                      "两台设备的厂商号和产品号相同。", evidence);
+            break;
+        }
     }
     return count;
 }
@@ -243,12 +421,15 @@ static void read_ifaces(const char *sys, const char *id, UgDevice *device) {
     while ((ent = readdir(dir))) {
         if (strncmp(ent->d_name, id, idn) != 0 || ent->d_name[idn] != ':') continue;
         if (device->iface_count >= UG_MAX_IFACE) break;
-        char path[512], cls[16], proto[16];
+        char path[512], cls[16], sub[16], proto[16];
         snprintf(path, sizeof path, "%s/%s/bInterfaceClass", sys, ent->d_name);
         if (read_text(path, cls, sizeof cls) != 0) continue;
+        snprintf(path, sizeof path, "%s/%s/bInterfaceSubClass", sys, ent->d_name);
+        if (read_text(path, sub, sizeof sub) != 0) sub[0] = 0;
         snprintf(path, sizeof path, "%s/%s/bInterfaceProtocol", sys, ent->d_name);
         if (read_text(path, proto, sizeof proto) != 0) proto[0] = 0;
         device->ifaces[device->iface_count].cls = hex_byte(cls);
+        device->ifaces[device->iface_count].sub = hex_byte(sub);
         device->ifaces[device->iface_count].proto = hex_byte(proto);
         device->iface_count++;
     }
@@ -294,6 +475,7 @@ int ug_enum(UgDevice *out, int max_out) {
     while ((ent = readdir(dir)) && count < max_out) {
         if (ent->d_name[0] == '.' || strchr(ent->d_name, ':')) continue;
         char path[512], vendor[16], product[16], name[160], mfg[160], cls[16];
+        char serial[64], speed[16], ncfg[16], sub[16], dproto[16];
         snprintf(path, sizeof path, "%s/%s/idVendor", sys, ent->d_name);
         if (read_text(path, vendor, sizeof vendor) != 0) continue;
         snprintf(path, sizeof path, "%s/%s/idProduct", sys, ent->d_name);
@@ -305,6 +487,16 @@ int ug_enum(UgDevice *out, int max_out) {
         if (read_text(path, name, sizeof name) != 0) copy_str(name, sizeof name, "未命名设备");
         snprintf(path, sizeof path, "%s/%s/manufacturer", sys, ent->d_name);
         if (read_text(path, mfg, sizeof mfg) != 0) mfg[0] = 0;
+        snprintf(path, sizeof path, "%s/%s/serial", sys, ent->d_name);
+        if (read_text(path, serial, sizeof serial) != 0) serial[0] = 0;
+        snprintf(path, sizeof path, "%s/%s/speed", sys, ent->d_name);
+        if (read_text(path, speed, sizeof speed) != 0) speed[0] = 0;
+        snprintf(path, sizeof path, "%s/%s/bNumConfigurations", sys, ent->d_name);
+        if (read_text(path, ncfg, sizeof ncfg) != 0) ncfg[0] = 0;
+        snprintf(path, sizeof path, "%s/%s/bDeviceSubClass", sys, ent->d_name);
+        if (read_text(path, sub, sizeof sub) != 0) sub[0] = 0;
+        snprintf(path, sizeof path, "%s/%s/bDeviceProtocol", sys, ent->d_name);
+        if (read_text(path, dproto, sizeof dproto) != 0) dproto[0] = 0;
         UgDevice *device = &out[count];
         memset(device, 0, sizeof *device);
         copy_str(device->id, sizeof device->id, ent->d_name);
@@ -314,7 +506,12 @@ int ug_enum(UgDevice *out, int max_out) {
         for (char *p = device->product; *p; p++) *p = (char)tolower((unsigned char)*p);
         copy_str(device->name, sizeof device->name, name);
         copy_str(device->manufacturer, sizeof device->manufacturer, mfg);
+        copy_str(device->serial, sizeof device->serial, serial);
+        copy_str(device->speed, sizeof device->speed, speed);
         device->dev_class = hex_byte(cls);
+        device->dev_subclass = hex_byte(sub);
+        device->dev_protocol = hex_byte(dproto);
+        device->num_configs = atoi(ncfg);
         read_ifaces(sys, ent->d_name, device);
         ug_derive(device);
         count++;
@@ -462,6 +659,9 @@ void ug_vuln(const char *root, char *text, size_t text_n) {
         strcat(text, osline);
         strcat(text, "\n");
     }
+    char hostbuf[1500];
+    ug_host_text(hostbuf, sizeof hostbuf, NULL);
+    if (hostbuf[0] && strlen(text) + strlen(hostbuf) < text_n) strcat(text, hostbuf);
 }
 
 const char *ug_screenshot(const char *root, char *path, size_t path_n) {
@@ -627,6 +827,11 @@ static int has_rule(const UgAlert *alerts, int n, const char *id) {
 }
 
 int ug_self_test(void) {
+    ug_policy_reset();
+    if (ug_catalog_count() < 50) {
+        fprintf(stderr, "self-test failed: catalog %d\n", ug_catalog_count());
+        return 1;
+    }
     unsigned char dig[32];
     ug_sha256((const unsigned char *)"abc", 3, dig);
     char hex[65];
@@ -698,6 +903,26 @@ int ug_self_test(void) {
         fprintf(stderr, "self-test failed: key capture policy\n");
         return 1;
     }
+    char arena2[2048], err2[80];
+    JVal *pol = NULL;
+    const char *bad = "{\"disabled\":[\"rm -rf\"]}";
+    if (ug_json_parse(bad, strlen(bad), arena2, sizeof arena2, &pol, err2, sizeof err2) != 0 ||
+        ug_policy_apply_json(pol, err2, sizeof err2) == 0) {
+        fprintf(stderr, "self-test failed: policy should reject commands\n");
+        return 1;
+    }
+    const char *pushed = "{\"rateHigh\":20,\"rateMedium\":10,\"packetMax\":32,\"disabled\":[\"R001\"]}";
+    if (ug_json_parse(pushed, strlen(pushed), arena2, sizeof arena2, &pol, err2, sizeof err2) != 0 ||
+        ug_policy_apply_json(pol, err2, sizeof err2) != 0) {
+        fprintf(stderr, "self-test failed: policy apply %s\n", err2);
+        return 1;
+    }
+    nd = ug_eval_mac(&ducky, rootdir, NULL, ducky_alerts, UG_MAX_ALERT);
+    if (has_rule(ducky_alerts, nd, "R001") || !has_rule(ducky_alerts, nd, "R005") || ug_rate_high() != 20) {
+        fprintf(stderr, "self-test failed: pushed rule did not disable R001\n");
+        return 1;
+    }
+    ug_policy_reset();
     puts("self-test ok");
     return 0;
 }
@@ -724,6 +949,9 @@ static void write_sample(FILE *out, const char *id, const char *name, const char
 int ug_write_scan(FILE *out) {
     char root[512];
     ug_root(root, sizeof root);
+    char polpath[600];
+    snprintf(polpath, sizeof polpath, "%s/config/policy.json", root);
+    ug_policy_load_file(polpath);
     UgDevice devices[UG_MAX_DEVICE];
     int count = ug_enum(devices, UG_MAX_DEVICE);
     char host[64] = "本机";
@@ -762,6 +990,21 @@ int ug_write_scan(FILE *out) {
             write_alert(out, &alerts[a]);
         }
     }
+    {
+        UgAlert extra[UG_MAX_ALERT];
+        int en = ug_eval_fleet(devices, count, extra, UG_MAX_ALERT);
+        for (int a = 0; a < en; a++) {
+            if (!first) fputc(',', out);
+            first = 0;
+            write_alert(out, &extra[a]);
+        }
+        en = ug_host_eval(extra, UG_MAX_ALERT);
+        for (int a = 0; a < en; a++) {
+            if (!first) fputc(',', out);
+            first = 0;
+            write_alert(out, &extra[a]);
+        }
+    }
     fputs("],\"replay\":[", out);
     UgDevice ducky, disk, nic;
     sample_ducky(&ducky);
@@ -771,16 +1014,15 @@ int ug_write_scan(FILE *out) {
                  root, 0);
     write_sample(out, "sandisk", "允许名单里的 U 盘", "厂商在允许名单里，只有存储接口。不应出高危。这是样本。", &disk, root, 1);
     write_sample(out, "nic", "未登记 USB 网卡", "MAC 不在白名单。这是样本。", &nic, root, 1);
-    fputs("],\"rules\":["
-          "{\"id\":\"R001\",\"name\":\"键盘宏注入\",\"type\":\"HID\",\"description\":\"输入速率超过 30 记高危。\"},"
-          "{\"id\":\"R005\",\"name\":\"键盘与存储复合\",\"type\":\"COMPOSITE\",\"description\":\"同一设备同时是键盘和存储。\"},"
-          "{\"id\":\"R006\",\"name\":\"U 盘名字却是键盘\",\"type\":\"BADUSB\",\"description\":\"名字像闪存盘，却有键盘接口。\"},"
-          "{\"id\":\"R008\",\"name\":\"可疑键盘报文\",\"type\":\"HID\",\"description\":\"只有 BadUSB 形态或过快的新键盘才留下报文。\"},"
-          "{\"id\":\"B001\",\"name\":\"存储改成键盘\",\"type\":\"BADUSB\",\"description\":\"同一设备先存储后键盘。\"}"
-          "],\"policy\":{\"defaultAction\":\"audit\",\"allowVendors\":[\"0x0781\",\"0x090c\"],\"note\":",
-          out);
-    json_escape(out, "检测引擎是 C。键盘内容只在新设备像 BadUSB 或输入过快时保留，普通键盘不记录。远程动作只有复查、漏洞基线和截图。");
-    fputs("}}\n", out);
+    fputs("],\"rules\":[", out);
+    ug_write_catalog(out);
+    fputs("],\"policy\":", out);
+    char policy[1024];
+    if (ug_policy_format(policy, sizeof policy) != 0) snprintf(policy, sizeof policy, "{}");
+    fputs(policy, out);
+    fputs(",\"note\":", out);
+    json_escape(out, "规则由控制端下发。disabled 只关闭检测项，不能下发命令。");
+    fputs("}\n", out);
     return 0;
 }
 
@@ -793,12 +1035,15 @@ int ug_cmd_watch(int argc, char **argv) {
     if (interval > 60) interval = 60;
     char root[512];
     ug_root(root, sizeof root);
+    char polpath[600];
+    snprintf(polpath, sizeof polpath, "%s/config/policy.json", root);
     char logpath[600];
     snprintf(logpath, sizeof logpath, "%s/logs/detection.log", root);
     fprintf(stderr, "C 引擎开始监视，间隔 %d 秒。日志 %s\n", interval, logpath);
     for (;;) {
         UgDevice devices[UG_MAX_DEVICE];
         int count = ug_enum(devices, UG_MAX_DEVICE);
+        ug_policy_load_file(polpath);
         FILE *log = fopen(logpath, "a");
         for (int i = 0; i < count; i++) {
             UgAlert alerts[UG_MAX_ALERT];
@@ -808,6 +1053,19 @@ int ug_cmd_watch(int argc, char **argv) {
                 printf("%s %s %s\n", alerts[a].risk, alerts[a].rule_id, alerts[a].evidence);
                 if (log) fprintf(log, "%s %s %s\n", alerts[a].risk, alerts[a].rule_id, alerts[a].evidence);
             }
+        }
+        UgAlert host_alerts[UG_MAX_ALERT];
+        int hn = ug_host_eval(host_alerts, UG_MAX_ALERT);
+        for (int a = 0; a < hn; a++) {
+            if (strcmp(host_alerts[a].risk, "低危") == 0) continue;
+            printf("%s %s %s\n", host_alerts[a].risk, host_alerts[a].rule_id, host_alerts[a].evidence);
+            if (log) fprintf(log, "%s %s %s\n", host_alerts[a].risk, host_alerts[a].rule_id, host_alerts[a].evidence);
+        }
+        UgAlert fleet[UG_MAX_ALERT];
+        int fn = ug_eval_fleet(devices, count, fleet, UG_MAX_ALERT);
+        for (int a = 0; a < fn; a++) {
+            printf("%s %s %s\n", fleet[a].risk, fleet[a].rule_id, fleet[a].evidence);
+            if (log) fprintf(log, "%s %s %s\n", fleet[a].risk, fleet[a].rule_id, fleet[a].evidence);
         }
         if (log) fclose(log);
 #ifdef _WIN32
