@@ -643,7 +643,7 @@ int ug_self_test(void) {
     }
     char arena[8192], err[64];
     JVal *root = NULL;
-    const char *sample = "{\"hostname\":\"pc\",\"n\"::2}";
+    const char *sample = "{\"hostname\":\"pc\",\"n\":2}";
     if (ug_json_parse(sample, strlen(sample), arena, sizeof arena, &root, err, sizeof err) != 0 ||
         strcmp(ug_jstr(root, "hostname"), "pc") != 0 || ug_jnum(root, "n", 0) != 2) {
         fprintf(stderr, "self-test failed: json\n");
