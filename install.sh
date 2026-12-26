@@ -11,8 +11,13 @@ if [[ "$(id -u)" -ne 0 && "$PREFIX" == "/opt/usbguardian" ]]; then
 fi
 
 make -C "$ROOT/c"
+BIN="$ROOT/c/usbguardian"
+if [[ -x "$ROOT/dist/usbguardian" && "$ROOT/dist/usbguardian" -nt "$ROOT/c/usbguardian" ]]; then
+  BIN="$ROOT/dist/usbguardian"
+  echo "安装加壳后的程序：$BIN"
+fi
 install -d "$PREFIX/config" "$PREFIX/logs" "$PREFIX/data"
-install -m 0755 "$ROOT/c/usbguardian" "$PREFIX/usbguardian"
+install -m 0755 "$BIN" "$PREFIX/usbguardian"
 install -m 0644 "$ROOT/config/rules.json" "$ROOT/config/mac_whitelist.txt" "$ROOT/config/control.json" "$ROOT/config/agent.json" "$PREFIX/config/"
 install -d "$UNIT_DIR"
 cat > "$UNIT_DIR/usbguardian.service" <<EOF
