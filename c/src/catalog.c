@@ -92,7 +92,16 @@ static const UgCat CATALOG[] = {
     {"H057", "敏感文件全局可写", "EDR", "高危", "passwd、shadow 或 sudoers 全局可写或 shadow 可读。"},
     {"H058", "计划任务全局可写", "EDR", "高危", "crontab 全局可写。"},
     {"H059", "临时目录里的 SUID", "EDR", "高危", "/tmp、/var/tmp 或 /dev/shm 有 SUID 文件。"},
-    {"H060", "Windows 防火墙关闭", "FW", "高危", "Windows 标准配置防火墙未启用。"},
+    {"H060", "Windows 专用网络防火墙关闭", "FW", "高危", "Windows 专用网络防火墙未启用。"},
+    {"H061", "Windows 域网络防火墙关闭", "FW", "高危", "Windows 域网络防火墙未启用。"},
+    {"H062", "Windows 公用网络防火墙关闭", "FW", "高危", "Windows 公用网络防火墙未启用。"},
+    {"H064", "Defender 实时保护关闭", "EDR", "高危", "Windows Defender 实时保护被关掉。"},
+    {"H066", "BitLocker 未保护系统盘", "EDR", "高危", "系统盘 BitLocker 保护是关闭的。"},
+    {"H068", "安全启动关闭", "EDR", "中危", "UEFI 安全启动没有打开。"},
+    {"H069", "远程桌面打开", "FW", "高危", "Windows 远程桌面已启用。"},
+    {"H070", "本地管理员过多", "EDR", "中危", "本地管理员组里的成员超过两个。"},
+    {"R061", "黑名单设备", "USB", "高危", "设备在下发的黑名单里。"},
+    {"R062", "不在白名单", "USB", "高危", "强制白名单已打开，设备不在名单里。"},
 };
 
 int ug_catalog_count(void) {

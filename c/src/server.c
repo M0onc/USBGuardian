@@ -365,6 +365,9 @@ static void page(int fd) {
         "<h2>规则</h2>"
         "<p>高危速率 <input id=rate value=30 style=\"width:4em\"> 报文上限 <input id=pkt value=64 style=\"width:4em\"></p>"
         "<p>允许厂商 <input id=vendors value=\"0x0781,0x090c\" style=\"width:100%\"></p>"
+        "<p>黑名单 <input id=deny placeholder=\"0x1234:0x5678 或 0x1234:0x5678:序列号\" style=\"width:100%\"></p>"
+        "<p>白名单 <input id=allow placeholder=\"0x0781:0x5581\" style=\"width:100%\"></p>"
+        "<p><label><input id=force type=checkbox> 不在白名单里的设备拒绝</label></p>"
         "<p>关闭规则 <input id=off placeholder=\"R004,H032\" style=\"width:100%\"></p>"
         "<button id=push type=button style=\"min-height:44px\">下发规则</button>"
         "<h2>终端</h2><div id=agents>还没有终端</div>"
@@ -386,6 +389,9 @@ static void page(int fd) {
         "if(p.rateHigh)document.getElementById('rate').value=p.rateHigh;"
         "if(p.packetMax)document.getElementById('pkt').value=p.packetMax;"
         "if(p.allowVendors)document.getElementById('vendors').value=p.allowVendors.join(',');"
+        "if(p.denyDevices)document.getElementById('deny').value=p.denyDevices.join(',');"
+        "if(p.allowDevices)document.getElementById('allow').value=p.allowDevices.join(',');"
+        "document.getElementById('force').checked=!!p.enforceAllow;"
         "if(p.disabled)document.getElementById('off').value=p.disabled.join(',');} load();};"
         "async function load(){const r=await fetch('/api/overview',{headers:{'X-Admin-Token':token}}); const d=await r.json();"
         "const ag=document.getElementById('agents'); ag.textContent='';"
@@ -399,7 +405,8 @@ static void page(int fd) {
         "document.getElementById('push').onclick=async()=>{"
         "const body={rateHigh:Number(document.getElementById('rate').value),rateMedium:16,"
         "packetMax:Number(document.getElementById('pkt').value),allowVendors:split(document.getElementById('vendors').value),"
-        "disabled:split(document.getElementById('off').value)};"
+        "denyDevices:split(document.getElementById('deny').value),allowDevices:split(document.getElementById('allow').value),"
+        "enforceAllow:document.getElementById('force').checked,disabled:split(document.getElementById('off').value)};"
         "const r=await fetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':token},"
         "body:JSON.stringify(body)}); const d=await r.json(); o.textContent=r.ok?'规则已下发':(d.error||'下发失败');};"
         "document.querySelectorAll('[data-k]').forEach(b=>b.onclick=async()=>{"
@@ -561,7 +568,7 @@ static void handle(int fd, const char *method, const char *path, const char *hea
                 return;
             }
         }
-        char body[2048];
+        char body[8192];
         if (ug_policy_format(body, sizeof body) != 0) {
             send_json(fd, 500, "{\"error\":\"规则格式失败\"}");
             return;
@@ -922,7 +929,7 @@ int ug_cmd_agent(int argc, char **argv) {
             }
         }
         {
-            char presp[4096], parena[8192], perr[80];
+            char presp[8192], parena[16384], perr[80];
             int pcode = http_post(base, "/api/policy", token, "", NULL, presp, sizeof presp);
             JVal *pcfg = NULL;
             if (pcode == 200 && ug_json_parse(presp, strlen(presp), parena, sizeof parena, &pcfg, perr, sizeof perr) == 0 &&
@@ -934,6 +941,7 @@ int ug_cmd_agent(int argc, char **argv) {
         }
         UgDevice devices[UG_MAX_DEVICE];
         int count = ug_enum(devices, UG_MAX_DEVICE);
+        ug_enforce_devices(devices, count);
         char *report = malloc(32 * 1024);
         if (!report) return 1;
         size_t k = 0;

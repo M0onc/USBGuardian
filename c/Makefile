@@ -6,7 +6,7 @@ LIBS :=
 
 ifeq ($(OS),Windows_NT)
   BIN := usbguardian.exe
-  LIBS := -lsetupapi -lcfgmgr32 -lgdi32 -luser32 -ladvapi32
+  LIBS := -lsetupapi -lcfgmgr32 -lgdi32 -luser32 -ladvapi32 -liphlpapi -lnetapi32
 endif
 
 .PHONY: all test clean

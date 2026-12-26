@@ -8,7 +8,11 @@
 #include <sys/stat.h>
 
 #ifdef _WIN32
+#include <winsock2.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <lm.h>
+#include <lmerr.h>
 #else
 #include <unistd.h>
 #endif
@@ -86,14 +90,104 @@ static void listen_ports(unsigned char *hit) {
 int ug_host_eval(UgAlert *out, int max_out) {
     int count = 0;
 #ifdef _WIN32
-    HKEY key;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-                      "SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile",
-                      0, KEY_READ, &key) == ERROR_SUCCESS) {
+    static const struct {
+        const char *path;
+        const char *id;
+        const char *name;
+        const char *evidence;
+    } profiles[] = {
+        {"SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile", "H060",
+         "Windows 专用网络防火墙关闭", "专用网络防火墙是关闭的"},
+        {"SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\DomainProfile", "H061",
+         "Windows 域网络防火墙关闭", "域网络防火墙是关闭的"},
+        {"SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\PublicProfile", "H062",
+         "Windows 公用网络防火墙关闭", "公用网络防火墙是关闭的"},
+    };
+    for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; i++) {
+        HKEY key;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, profiles[i].path, 0, KEY_READ, &key) != ERROR_SUCCESS) continue;
         DWORD value = 1, size = sizeof value;
         if (RegQueryValueExA(key, "EnableFirewall", NULL, NULL, (LPBYTE)&value, &size) == ERROR_SUCCESS && value == 0)
-            host_alert(out, &count, max_out, "H060", "Windows 防火墙关闭", "高危", "标准配置的防火墙是关闭的");
+            host_alert(out, &count, max_out, profiles[i].id, profiles[i].name, "高危", profiles[i].evidence);
         RegCloseKey(key);
+    }
+    HKEY key;
+    DWORD off = 0, size = sizeof off;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows Defender\\Real-Time Protection", 0, KEY_READ, &key) ==
+        ERROR_SUCCESS) {
+        if (RegQueryValueExA(key, "DisableRealtimeMonitoring", NULL, NULL, (LPBYTE)&off, &size) == ERROR_SUCCESS && off == 1)
+            host_alert(out, &count, max_out, "H064", "Defender 实时保护关闭", "高危", "DisableRealtimeMonitoring 是 1");
+        RegCloseKey(key);
+    }
+    size = sizeof off;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows Defender", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(key, "DisableAntiSpyware", NULL, NULL, (LPBYTE)&off, &size) == ERROR_SUCCESS && off == 1)
+            host_alert(out, &count, max_out, "H064", "Defender 实时保护关闭", "高危", "策略关闭了 Windows Defender");
+        RegCloseKey(key);
+    }
+    FILE *bde = _popen("manage-bde -status C:", "r");
+    if (bde) {
+        char buf[2048];
+        size_t n = fread(buf, 1, sizeof buf - 1, bde);
+        buf[n] = 0;
+        _pclose(bde);
+        if (strstr(buf, "Protection Off") || strstr(buf, "保护关闭"))
+            host_alert(out, &count, max_out, "H066", "BitLocker 未保护系统盘", "高危", "C: 的 BitLocker 保护是关闭的");
+    }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State", 0, KEY_READ, &key) ==
+        ERROR_SUCCESS) {
+        DWORD boot = 1;
+        size = sizeof boot;
+        if (RegQueryValueExA(key, "UEFISecureBootEnabled", NULL, NULL, (LPBYTE)&boot, &size) == ERROR_SUCCESS && boot == 0)
+            host_alert(out, &count, max_out, "H068", "安全启动关闭", "中危", "UEFISecureBootEnabled 是 0");
+        RegCloseKey(key);
+    } else {
+        host_alert(out, &count, max_out, "H068", "安全启动关闭", "中危", "读不到安全启动状态");
+    }
+    int rdp = 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Terminal Server", 0, KEY_READ, &key) ==
+        ERROR_SUCCESS) {
+        DWORD deny = 1;
+        size = sizeof deny;
+        if (RegQueryValueExA(key, "fDenyTSConnections", NULL, NULL, (LPBYTE)&deny, &size) == ERROR_SUCCESS && deny == 0) rdp = 1;
+        RegCloseKey(key);
+    }
+    int exposed = 0;
+    DWORD tsize = 0;
+    if (GetTcpTable(NULL, &tsize, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
+        MIB_TCPTABLE *table = (MIB_TCPTABLE *)malloc(tsize);
+        if (table && GetTcpTable(table, &tsize, FALSE) == NO_ERROR) {
+            for (DWORD i = 0; i < table->dwNumEntries; i++) {
+                unsigned short port = ntohs((unsigned short)table->table[i].dwLocalPort);
+                if (table->table[i].dwState == MIB_TCP_STATE_LISTEN && port == 3389 &&
+                    table->table[i].dwLocalAddr != htonl(INADDR_LOOPBACK))
+                    exposed = 1;
+            }
+        }
+        free(table);
+    }
+    if (exposed)
+        host_alert(out, &count, max_out, "H069", "远程桌面打开", "高危", "3389 正在对外监听");
+    else if (rdp)
+        host_alert(out, &count, max_out, "H069", "远程桌面打开", "中危", "远程桌面策略已允许连接");
+    BYTE sidbuf[64];
+    DWORD sidlen = sizeof sidbuf;
+    WCHAR group[256], domain[256];
+    DWORD glen = 256, dlen = 256;
+    SID_NAME_USE use;
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, sidbuf, &sidlen) &&
+        LookupAccountSidW(NULL, (SID *)sidbuf, group, &glen, domain, &dlen, &use)) {
+        LOCALGROUP_MEMBERS_INFO_1 *members = NULL;
+        DWORD read = 0, total = 0;
+        if (NetLocalGroupGetMembers(NULL, group, 1, (LPBYTE *)&members, MAX_PREFERRED_LENGTH, &read, &total, NULL) ==
+            NERR_Success) {
+            if (total > 2) {
+                char evidence[80];
+                snprintf(evidence, sizeof evidence, "本地管理员组有 %lu 个成员", (unsigned long)total);
+                host_alert(out, &count, max_out, "H070", "本地管理员过多", "中危", evidence);
+            }
+            NetApiBufferFree(members);
+        }
     }
 #else
     char buf[2048];

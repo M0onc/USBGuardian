@@ -92,6 +92,8 @@ int ug_vendor_ok(const char *vendor);
 int ug_rate_high(void);
 int ug_rate_medium(void);
 int ug_packet_max(void);
+int ug_device_block_reason(const char *vendor, const char *product, const char *serial);
+int ug_enforce_devices(const UgDevice *devices, int count);
 int ug_enum(UgDevice *out, int max_out);
 int ug_mac_allowed(const char *root, const char *mac);
 

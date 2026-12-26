@@ -1,6 +1,7 @@
 #include "ug.h"
 
 #include <ctype.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -361,6 +362,16 @@ int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int 
         snprintf(evidence, sizeof evidence, "报文 %s", device->keys);
         add_alert(out, &count, max_out, device, "R008", "可疑键盘报文", "高危", "hid.report",
                   "只在新插入设备像 BadUSB 或输入过快时留下的启动协议报文。普通键盘不会有这条。", evidence);
+    }
+    int listed = ug_device_block_reason(device->vendor, device->product, device->serial);
+    if (listed == 1) {
+        snprintf(evidence, sizeof evidence, "%s %s %s 在黑名单", device->vendor, device->product, device->serial);
+        add_alert(out, &count, max_out, device, "R061", "黑名单设备", "高危", "device.deny",
+                  "厂商、产品号或序列号在下发的黑名单里。", evidence);
+    } else if (listed == 2) {
+        snprintf(evidence, sizeof evidence, "%s %s 不在白名单", device->vendor, device->product);
+        add_alert(out, &count, max_out, device, "R062", "不在白名单", "高危", "device.allow",
+                  "已强制白名单，这台设备不在名单里。", evidence);
     }
     return count;
 }
@@ -922,6 +933,52 @@ int ug_self_test(void) {
         fprintf(stderr, "self-test failed: pushed rule did not disable R001\n");
         return 1;
     }
+    const char *lists = "{\"denyDevices\":[\"0x1234:0x5678:BAD-1\"],\"allowDevices\":[\"0x0781:0x5581\"],\"enforceAllow\":true}";
+    if (ug_json_parse(lists, strlen(lists), arena2, sizeof arena2, &pol, err2, sizeof err2) != 0 ||
+        ug_policy_apply_json(pol, err2, sizeof err2) != 0) {
+        fprintf(stderr, "self-test failed: device list %s\n", err2);
+        return 1;
+    }
+    UgDevice denied, unknown, allowed, hub;
+    memset(&denied, 0, sizeof denied);
+    copy_str(denied.vendor, sizeof denied.vendor, "0x1234");
+    copy_str(denied.product, sizeof denied.product, "0x5678");
+    copy_str(denied.serial, sizeof denied.serial, "BAD-1");
+    copy_str(denied.id, sizeof denied.id, "not-a-port");
+    memset(&unknown, 0, sizeof unknown);
+    copy_str(unknown.vendor, sizeof unknown.vendor, "0x1111");
+    copy_str(unknown.product, sizeof unknown.product, "0x2222");
+    memset(&allowed, 0, sizeof allowed);
+    copy_str(allowed.vendor, sizeof allowed.vendor, "0x0781");
+    copy_str(allowed.product, sizeof allowed.product, "0x5581");
+    memset(&hub, 0, sizeof hub);
+    copy_str(hub.id, sizeof hub.id, "1-1");
+    copy_str(hub.name, sizeof hub.name, "USB Hub");
+    copy_str(hub.vendor, sizeof hub.vendor, "0x1111");
+    copy_str(hub.product, sizeof hub.product, "0x2222");
+    UgAlert denied_alerts[UG_MAX_ALERT];
+    int nl = ug_eval(&denied, NULL, denied_alerts, UG_MAX_ALERT);
+    if (!has_rule(denied_alerts, nl, "R061") || ug_device_block_reason(unknown.vendor, unknown.product, "") != 2 ||
+        ug_device_block_reason(allowed.vendor, allowed.product, "") != 0) {
+        fprintf(stderr, "self-test failed: block reason nl=%d\n", nl);
+        return 1;
+    }
+    if (ug_enforce_devices(&denied, 1) != 0 || ug_enforce_devices(&hub, 1) != 0) {
+        fprintf(stderr, "self-test failed: refused to touch a hub or a bad id\n");
+        return 1;
+    }
+    const char *bad_list = "{\"denyDevices\":[\"0x1234:../etc\"]}";
+    if (ug_json_parse(bad_list, strlen(bad_list), arena2, sizeof arena2, &pol, err2, sizeof err2) != 0 ||
+        ug_policy_apply_json(pol, err2, sizeof err2) == 0) {
+        fprintf(stderr, "self-test failed: device list accepted a path\n");
+        return 1;
+    }
+    const char *empty_allow = "{\"allowDevices\":[],\"enforceAllow\":true}";
+    if (ug_json_parse(empty_allow, strlen(empty_allow), arena2, sizeof arena2, &pol, err2, sizeof err2) != 0 ||
+        ug_policy_apply_json(pol, err2, sizeof err2) == 0) {
+        fprintf(stderr, "self-test failed: empty allow list was enforced\n");
+        return 1;
+    }
     ug_policy_reset();
     puts("self-test ok");
     return 0;
@@ -944,6 +1001,67 @@ static void write_sample(FILE *out, const char *id, const char *name, const char
         write_alert(out, &alerts[i]);
     }
     fputs("]}", out);
+}
+
+static int hub_device(const UgDevice *device) {
+    char name[160];
+    if (!device) return 1;
+    if (device->dev_class == 9) return 1;
+    if (strstr(device->id, "ROOT_HUB")) return 1;
+    copy_str(name, sizeof name, device->name);
+    for (char *p = name; *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (strstr(name, "hub") || strstr(device->name, "集线器")) return 1;
+    return 0;
+}
+
+#ifndef _WIN32
+static int safe_linux_port(const char *id) {
+    int dash = 0;
+    if (!id || !id[0]) return 0;
+    for (const char *p = id; *p; p++) {
+        if (*p >= '0' && *p <= '9') continue;
+        if (*p == '-') {
+            dash++;
+            continue;
+        }
+        if (*p == '.') continue;
+        return 0;
+    }
+    return dash == 1;
+}
+#endif
+
+int ug_enforce_devices(const UgDevice *devices, int count) {
+    int blocked = 0;
+    if (!devices || count < 1) return 0;
+    for (int i = 0; i < count; i++) {
+        if (hub_device(&devices[i])) continue;
+        if (!ug_device_block_reason(devices[i].vendor, devices[i].product, devices[i].serial)) continue;
+#ifdef _WIN32
+        if (strncmp(devices[i].id, "USB\\", 4) != 0 || strstr(devices[i].id, "ROOT_HUB")) continue;
+        HDEVINFO info = SetupDiGetClassDevsA(NULL, "USB", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        if (info == INVALID_HANDLE_VALUE) continue;
+        SP_DEVINFO_DATA data;
+        data.cbSize = sizeof data;
+        for (DWORD n = 0; SetupDiEnumDeviceInfo(info, n, &data); n++) {
+            char id[256] = {0};
+            if (!SetupDiGetDeviceInstanceIdA(info, &data, id, sizeof id, NULL)) continue;
+            if (strcmp(id, devices[i].id) != 0) continue;
+            if (CM_Disable_DevNode(data.DevInst, CM_DISABLE_UI_NOT_OK) == CR_SUCCESS) blocked++;
+            break;
+        }
+        SetupDiDestroyDeviceInfoList(info);
+#else
+        if (!safe_linux_port(devices[i].id)) continue;
+        char path[256];
+        snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/authorized", devices[i].id);
+        FILE *f = fopen(path, "w");
+        if (!f) continue;
+        if (fputc('0', f) != EOF) blocked++;
+        fclose(f);
+#endif
+    }
+    return blocked;
 }
 
 int ug_write_scan(FILE *out) {
@@ -1044,6 +1162,7 @@ int ug_cmd_watch(int argc, char **argv) {
         UgDevice devices[UG_MAX_DEVICE];
         int count = ug_enum(devices, UG_MAX_DEVICE);
         ug_policy_load_file(polpath);
+        ug_enforce_devices(devices, count);
         FILE *log = fopen(logpath, "a");
         for (int i = 0; i < count; i++) {
             UgAlert alerts[UG_MAX_ALERT];

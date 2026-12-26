@@ -5,16 +5,28 @@
 #include <string.h>
 
 #define UG_LIST 24
+#define UG_DEVLIST 32
+
+typedef struct UgDevId {
+    char vendor[16];
+    char product[16];
+    char serial[48];
+} UgDevId;
 
 typedef struct UgPolicy {
     int version;
     int rate_high;
     int rate_medium;
     int packet_max;
+    int enforce_allow;
     char vendors[UG_LIST][16];
     int vendor_n;
     char disabled[80][16];
     int disabled_n;
+    UgDevId allow_dev[UG_DEVLIST];
+    int allow_dev_n;
+    UgDevId deny_dev[UG_DEVLIST];
+    int deny_dev_n;
 } UgPolicy;
 
 static UgPolicy g_pol;
@@ -109,6 +121,82 @@ static int norm_rule(const char *in, char out[16]) {
     return 0;
 }
 
+static int norm_serial(const char *in, char out[48]) {
+    size_t n = 0;
+    if (!in || !in[0]) return -1;
+    for (; in[n]; n++) {
+        unsigned char c = (unsigned char)in[n];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-')) return -1;
+        if (n + 1 >= 48) return -1;
+        out[n] = (char)c;
+    }
+    out[n] = 0;
+    return 0;
+}
+
+static int norm_devid(const char *in, UgDevId *out) {
+    char buf[96];
+    size_t n = 0;
+    memset(out, 0, sizeof *out);
+    if (!in) return -1;
+    while (*in == ' ') in++;
+    while (in[n] && in[n] != ' ' && n + 1 < sizeof buf) {
+        buf[n] = in[n];
+        n++;
+    }
+    if (in[n]) return -1;
+    buf[n] = 0;
+    char *colon = strchr(buf, ':');
+    char *colon2 = colon ? strchr(colon + 1, ':') : NULL;
+    if (colon) *colon = 0;
+    if (colon2) *colon2 = 0;
+    if (norm_vendor(buf, out->vendor) != 0) return -1;
+    if (colon && (!colon[1] || norm_vendor(colon + 1, out->product) != 0)) return -1;
+    if (colon2 && norm_serial(colon2 + 1, out->serial) != 0) return -1;
+    if (colon2 && !out->product[0]) return -1;
+    return 0;
+}
+
+static int devid_match(const UgDevId *rule, const char *vendor, const char *product, const char *serial) {
+    if (!rule->vendor[0] || !vendor || strcmp(rule->vendor, vendor) != 0) return 0;
+    if (rule->product[0] && (!product || strcmp(rule->product, product) != 0)) return 0;
+    if (rule->serial[0] && (!serial || strcmp(rule->serial, serial) != 0)) return 0;
+    return 1;
+}
+
+int ug_device_block_reason(const char *vendor, const char *product, const char *serial) {
+    ready();
+    for (int i = 0; i < g_pol.deny_dev_n; i++)
+        if (devid_match(&g_pol.deny_dev[i], vendor, product, serial)) return 1;
+    if (!g_pol.enforce_allow || g_pol.allow_dev_n == 0) return 0;
+    for (int i = 0; i < g_pol.allow_dev_n; i++)
+        if (devid_match(&g_pol.allow_dev[i], vendor, product, serial)) return 0;
+    return 2;
+}
+
+static int take_devids(JVal *list, UgDevId *dst, int *count, char *err, size_t err_n) {
+    if (!list) return 0;
+    if (list->type != 'a') {
+        snprintf(err, err_n, "设备名单必须是数组");
+        return -1;
+    }
+    *count = 0;
+    for (JVal *item = list->child; item; item = item->next) {
+        UgDevId id;
+        if (item->type != 's' || norm_devid(item->str, &id) != 0) {
+            snprintf(err, err_n, "设备号写成 厂商:产品:序列号");
+            return -1;
+        }
+        if (*count >= UG_DEVLIST) {
+            snprintf(err, err_n, "设备名单太长");
+            return -1;
+        }
+        dst[*count] = id;
+        (*count)++;
+    }
+    return 0;
+}
+
 int ug_policy_apply_json(JVal *root, char *err, size_t err_n) {
     ready();
     if (!root || root->type != 'o') {
@@ -186,6 +274,20 @@ int ug_policy_apply_json(JVal *root, char *err, size_t err_n) {
             next.disabled_n++;
         }
     }
+    JVal *allow_flag = ug_jget(root, "enforceAllow");
+    if (allow_flag) {
+        if (allow_flag->type != 'b') {
+            snprintf(err, err_n, "enforceAllow 必须是布尔值");
+            return -1;
+        }
+        next.enforce_allow = allow_flag->flag ? 1 : 0;
+    }
+    if (take_devids(ug_jget(root, "allowDevices"), next.allow_dev, &next.allow_dev_n, err, err_n) != 0) return -1;
+    if (take_devids(ug_jget(root, "denyDevices"), next.deny_dev, &next.deny_dev_n, err, err_n) != 0) return -1;
+    if (next.enforce_allow && next.allow_dev_n == 0) {
+        snprintf(err, err_n, "白名单是空的，不能强制拒绝其他设备");
+        return -1;
+    }
     next.version = g_pol.version + 1;
     JVal *ver = ug_jget(root, "version");
     if (ver && ver->type == 'n' && ver->num > 0 && ver->num < 1000000) next.version = (int)ver->num;
@@ -197,12 +299,42 @@ int ug_policy_apply_json(JVal *root, char *err, size_t err_n) {
 int ug_policy_format(char *out, size_t n) {
     ready();
     size_t k = 0;
-    int w = snprintf(out + k, n - k, "{\"version\":%d,\"rateHigh\":%d,\"rateMedium\":%d,\"packetMax\":%d,\"allowVendors\":[",
-                     g_pol.version, g_pol.rate_high, g_pol.rate_medium, g_pol.packet_max);
+    int w = snprintf(out + k, n - k,
+                     "{\"version\":%d,\"rateHigh\":%d,\"rateMedium\":%d,\"packetMax\":%d,\"enforceAllow\":%s,\"allowVendors\":[",
+                     g_pol.version, g_pol.rate_high, g_pol.rate_medium, g_pol.packet_max,
+                     g_pol.enforce_allow ? "true" : "false");
     if (w < 0 || (size_t)w >= n - k) return -1;
     k += (size_t)w;
     for (int i = 0; i < g_pol.vendor_n; i++) {
         w = snprintf(out + k, n - k, "%s\"%s\"", i ? "," : "", g_pol.vendors[i]);
+        if (w < 0 || (size_t)w >= n - k) return -1;
+        k += (size_t)w;
+    }
+    w = snprintf(out + k, n - k, "],\"allowDevices\":[");
+    if (w < 0 || (size_t)w >= n - k) return -1;
+    k += (size_t)w;
+    for (int i = 0; i < g_pol.allow_dev_n; i++) {
+        const UgDevId *id = &g_pol.allow_dev[i];
+        if (id->serial[0])
+            w = snprintf(out + k, n - k, "%s\"%s:%s:%s\"", i ? "," : "", id->vendor, id->product, id->serial);
+        else if (id->product[0])
+            w = snprintf(out + k, n - k, "%s\"%s:%s\"", i ? "," : "", id->vendor, id->product);
+        else
+            w = snprintf(out + k, n - k, "%s\"%s\"", i ? "," : "", id->vendor);
+        if (w < 0 || (size_t)w >= n - k) return -1;
+        k += (size_t)w;
+    }
+    w = snprintf(out + k, n - k, "],\"denyDevices\":[");
+    if (w < 0 || (size_t)w >= n - k) return -1;
+    k += (size_t)w;
+    for (int i = 0; i < g_pol.deny_dev_n; i++) {
+        const UgDevId *id = &g_pol.deny_dev[i];
+        if (id->serial[0])
+            w = snprintf(out + k, n - k, "%s\"%s:%s:%s\"", i ? "," : "", id->vendor, id->product, id->serial);
+        else if (id->product[0])
+            w = snprintf(out + k, n - k, "%s\"%s:%s\"", i ? "," : "", id->vendor, id->product);
+        else
+            w = snprintf(out + k, n - k, "%s\"%s\"", i ? "," : "", id->vendor);
         if (w < 0 || (size_t)w >= n - k) return -1;
         k += (size_t)w;
     }
@@ -220,7 +352,7 @@ int ug_policy_format(char *out, size_t n) {
 }
 
 int ug_policy_save_file(const char *path) {
-    char body[2048];
+    char body[8192];
     if (ug_policy_format(body, sizeof body) != 0) return -1;
     FILE *f = fopen(path, "w");
     if (!f) return -1;
@@ -233,11 +365,11 @@ int ug_policy_save_file(const char *path) {
 int ug_policy_load_file(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    char buf[4096];
+    char buf[8192];
     size_t n = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
     buf[n] = 0;
-    char arena[8192], err[80];
+    char arena[16384], err[80];
     JVal *root = NULL;
     if (ug_json_parse(buf, n, arena, sizeof arena, &root, err, sizeof err) != 0) return -1;
     return ug_policy_apply_json(root, err, sizeof err);

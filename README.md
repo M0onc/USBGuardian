@@ -87,7 +87,7 @@ usbguardian.exe self-test
 
 `config/rules.json` 只是说明，程序不解析它。要改阈值，用控制端页面下发，或改终端上的 `config/policy.json`。
 
-下发后的策略在控制端是 `data/policy.json`，终端拉下来后是 `config/policy.json`。可以改的只有：
+下发后的策略在控制端是 `data/policy.json`，终端拉下来后是 `config/policy.json`。可以改的只有速率、报文上限、允许厂商、要关闭的规则号，以及设备黑白名单：
 
 ```json
 {
@@ -95,11 +95,20 @@ usbguardian.exe self-test
   "rateMedium": 16,
   "packetMax": 64,
   "allowVendors": ["0x0781", "0x090c"],
-  "disabled": ["R004"]
+  "disabled": ["R004"],
+  "denyDevices": ["0x1234:0x5678:BAD-1"],
+  "allowDevices": ["0x0781:0x5581"],
+  "enforceAllow": false
 }
 ```
 
-`rateHigh` 必须是 1 到 500。`disabled` 里只能写已有规则号。带空格、路径或命令会被拒绝。
+设备号是 `厂商`、`厂商:产品` 或 `厂商:产品:序列号`。厂商和产品必须是 4 位十六进制。序列号只能是字母、数字、点、下划线和减号。带空格、路径或命令会被拒绝。
+
+`enforceAllow` 默认是 `false`。这时白名单不拦设备，只有黑名单会拦。要拒绝白名单以外的设备，必须同时给出至少一个白名单项。空名单不能打开强制拒绝，避免把机器上的设备全停掉。
+
+监视和终端会按这份名单处理。Linux 上把对应 USB 口的 `authorized` 写成 0。Windows 上禁用这块设备，没有签名驱动时做不到内核拦截，管理员权限不够就会只留下告警。集线器和名字里带 hub 的设备不会动。`scan` 只报告，不执行拒绝。
+
+`rateHigh` 必须是 1 到 500。`disabled` 里只能写已有规则号。
 
 单独改口令：
 
@@ -215,7 +224,7 @@ sudo ./ebpf/ug-ebpf ebpf/usb_guard.bpf.o
 
 ## Windows
 
-`windows/hid_watch.c` 是用户态程序，不是内核驱动。没有签名的驱动在 Windows 上加载不了。它只打开「键盘并且是存储」或「名字像 U 盘」的 HID，普通键盘不打开。
+`windows/hid_watch.c` 是用户态程序，不是内核驱动。没有签名的驱动在 Windows 上加载不了。它只打开「键盘并且是存储」或「名字像 U 盘」的 HID，普通键盘不打开。基线检查会读三个防火墙配置文件、Defender 实时保护、系统盘 BitLocker、安全启动、远程桌面是否对外，以及本地管理员组人数。读不到的项不会当成已经关闭。
 
 ```text
 cl hid_watch.c setupapi.lib hid.lib
