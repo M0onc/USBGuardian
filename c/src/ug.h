@@ -32,6 +32,7 @@ typedef struct UgDevice {
     int keyboard_count;
     int composite;
     int storage_named;
+    char keys[80];
 } UgDevice;
 
 typedef struct UgAlert {
