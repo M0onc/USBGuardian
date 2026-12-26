@@ -11,9 +11,9 @@ if [[ "$(id -u)" -ne 0 && "$PREFIX" == "/opt/usbguardian" ]]; then
 fi
 
 make -C "$ROOT/c"
-install -d "$PREFIX/core" "$PREFIX/c" "$PREFIX/config" "$PREFIX/logs" "$PREFIX/data"
+install -d "$PREFIX/config" "$PREFIX/logs" "$PREFIX/data"
 install -m 0755 "$ROOT/c/usbguardian" "$PREFIX/usbguardian"
-install -m 0644 "$ROOT/config/rules.json" "$ROOT/config/settings.yaml" "$ROOT/config/mac_whitelist.txt" "$ROOT/config/control.json" "$ROOT/config/agent.json" "$PREFIX/config/"
+install -m 0644 "$ROOT/config/rules.json" "$ROOT/config/mac_whitelist.txt" "$ROOT/config/control.json" "$ROOT/config/agent.json" "$PREFIX/config/"
 install -d "$UNIT_DIR"
 cat > "$UNIT_DIR/usbguardian.service" <<EOF
 [Unit]
