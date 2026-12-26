@@ -224,7 +224,11 @@ sudo ./ebpf/ug-ebpf ebpf/usb_guard.bpf.o
 
 ## Windows
 
-`windows/hid_watch.c` 是用户态程序，不是内核驱动。没有签名的驱动在 Windows 上加载不了。它只打开「键盘并且是存储」或「名字像 U 盘」的 HID，普通键盘不打开。基线检查会读三个防火墙配置文件、Defender 实时保护、系统盘 BitLocker、安全启动、远程桌面是否对外，以及本地管理员组人数。读不到的项不会当成已经关闭。
+`windows/hid_watch.c` 是用户态程序，不是内核驱动。没有签名的驱动在 Windows 上加载不了。它只打开「键盘并且是存储」或「名字像 U 盘」的 HID，普通键盘不打开。安装结束会自动跑一次 `usbguardian baseline`，把主机状态和当前 USB 告警写到 `logs\baseline.txt`，并打在安装窗口里。有发现也不会取消安装。以后可以再执行：
+
+```text
+usbguardian.exe baseline
+```
 
 ```text
 cl hid_watch.c setupapi.lib hid.lib

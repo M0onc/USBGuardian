@@ -670,7 +670,7 @@ void ug_vuln(const char *root, char *text, size_t text_n) {
         strcat(text, osline);
         strcat(text, "\n");
     }
-    char hostbuf[1500];
+    char hostbuf[4000];
     ug_host_text(hostbuf, sizeof hostbuf, NULL);
     if (hostbuf[0] && strlen(text) + strlen(hostbuf) < text_n) strcat(text, hostbuf);
 }
@@ -1135,12 +1135,70 @@ int ug_write_scan(FILE *out) {
     fputs("],\"rules\":[", out);
     ug_write_catalog(out);
     fputs("],\"policy\":", out);
-    char policy[1024];
+    char policy[8192];
     if (ug_policy_format(policy, sizeof policy) != 0) snprintf(policy, sizeof policy, "{}");
     fputs(policy, out);
     fputs(",\"note\":", out);
     json_escape(out, "规则由控制端下发。disabled 只关闭检测项，不能下发命令。");
     fputs("}\n", out);
+    return 0;
+}
+
+int ug_cmd_baseline(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    char root[512];
+    ug_root(root, sizeof root);
+    char polpath[600];
+    snprintf(polpath, sizeof polpath, "%s/config/policy.json", root);
+    ug_policy_load_file(polpath);
+    char text[8000];
+    ug_vuln(root, text, sizeof text);
+    char usb[4000];
+    size_t k = 0;
+    usb[0] = 0;
+    UgDevice devices[UG_MAX_DEVICE];
+    int count = ug_enum(devices, UG_MAX_DEVICE);
+    int written = snprintf(usb + k, sizeof usb - k, "usb|信息|当前 %d 个 USB 设备\n", count);
+    if (written > 0 && (size_t)written < sizeof usb - k) k += (size_t)written;
+    for (int i = 0; i < count && k + 240 < sizeof usb; i++) {
+        UgAlert alerts[UG_MAX_ALERT];
+        int n = ug_eval_mac(&devices[i], root, NULL, alerts, UG_MAX_ALERT);
+        for (int a = 0; a < n && k + 240 < sizeof usb; a++) {
+            if (strcmp(alerts[a].risk, "低危") == 0) continue;
+            written = snprintf(usb + k, sizeof usb - k, "%s|%s|%s\n", alerts[a].rule_id, alerts[a].risk, alerts[a].evidence);
+            if (written < 0 || (size_t)written >= sizeof usb - k) break;
+            k += (size_t)written;
+        }
+    }
+    char when[32];
+    time_t now = time(NULL);
+    struct tm tm_now;
+#ifdef _WIN32
+    localtime_s(&tm_now, &now);
+#else
+    localtime_r(&now, &tm_now);
+#endif
+    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm_now);
+    char logdir[560], path[600];
+    snprintf(logdir, sizeof logdir, "%s/logs", root);
+#ifdef _WIN32
+    _mkdir(logdir);
+#else
+    mkdir(logdir, 0755);
+#endif
+    snprintf(path, sizeof path, "%s/baseline.txt", logdir);
+    FILE *file = fopen(path, "w");
+    FILE *outs[2] = {stdout, file};
+    for (int i = 0; i < 2; i++) {
+        if (!outs[i]) continue;
+        fprintf(outs[i], "基线检查 %s\n", when);
+        fputs(text, outs[i]);
+        if (text[0] && text[strlen(text) - 1] != '\n') fputc('\n', outs[i]);
+        fputs(usb, outs[i]);
+    }
+    if (file) fclose(file);
+    fprintf(stderr, "基线已写入 %s\n", path);
     return 0;
 }
 

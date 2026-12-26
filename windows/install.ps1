@@ -11,7 +11,8 @@ $src = Join-Path $root "c"
 $built = Join-Path $src "usbguardian.exe"
 if (Get-Command gcc -ErrorAction SilentlyContinue) {
     Push-Location $src
-    & gcc -std=c11 -O2 -o usbguardian.exe src\crypto.c src\engine.c src\json.c src\main.c src\server.c -lsetupapi -lcfgmgr32 -lgdi32 -luser32 -ladvapi32
+    $sources = Get-ChildItem -Path (Join-Path $src "src\*.c") | ForEach-Object { $_.FullName }
+    & gcc -std=c11 -O2 -Wall -o usbguardian.exe @sources -lsetupapi -lcfgmgr32 -lgdi32 -luser32 -ladvapi32 -liphlpapi -lnetapi32
     if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "gcc 编译失败" }
     Pop-Location
 }
@@ -35,3 +36,8 @@ if ($LASTEXITCODE -ne 0) { Write-Error "没能写入 root 口令" }
 Write-Output "已安装到 $dest"
 Write-Output "开机任务名：USBGuardian。日志：$dest\logs\detection.log"
 Write-Output "root 管理员口令（只显示这一次）：$pass"
+Write-Output "开始基线检查"
+& $exe baseline
+if ($LASTEXITCODE -ne 0) { Write-Error "基线检查没有跑完" }
+Write-Output "基线结果：$dest\logs\baseline.txt"
+Write-Output "有发现也不会取消安装。把结果交给管理员即可。"

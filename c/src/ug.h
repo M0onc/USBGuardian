@@ -108,5 +108,6 @@ int ug_cmd_agent(int argc, char **argv);
 int ug_cmd_guard(int argc, char **argv);
 int ug_cmd_set_admin(int argc, char **argv);
 int ug_cmd_watch(int argc, char **argv);
+int ug_cmd_baseline(int argc, char **argv);
 
 #endif
