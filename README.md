@@ -1,73 +1,64 @@
 # USBGuardian
 
-USB 接入审计。安装后在后台看着新插上的设备，按规则把告警写进日志。不抓键盘报文，也不自动把设备卸掉。
+USB 接入审计，程序是 C。一台控制端管多台终端，看 BadUSB，也可以下发三项防护动作：复查、漏洞基线、截图。没有任意远程命令。不抓键盘内容，也不自动把设备卸掉。
 
-## Linux 安装包
-
-在仓库根目录：
+## 编译
 
 ```bash
-bash packaging/build-deb.sh
-sudo dpkg -i dist/usbguardian_1.3.0_all.deb
+make -C c
+./c/usbguardian self-test
+./c/usbguardian scan
 ```
 
-装好以后服务名是 `usbguardian`。日志在 `/opt/usbguardian/logs/detection.log`。
+Windows 上用 MinGW 或 MSVC，在 `c` 目录执行 `make`。截图在 Windows 上用 GDI 保存 BMP。这台 Linux 打包机不能编出签过名的 exe。
 
-卸掉：
-
-```bash
-sudo dpkg -r usbguardian
-```
-
-不想打 deb，也可以：
+## Linux 安装
 
 ```bash
 sudo ./install.sh
+```
+
+安装时会编译 C 程序，生成 root 口令，只显示一次。服务跑的是 `usbguardian watch`。
+
+卸掉必须先通过这组口令：
+
+```bash
 sudo ./uninstall.sh
 ```
 
-依赖只有系统里的 `python3`。
+## 控制端和终端
 
-## Windows
-
-这台打包环境是 Linux，不能在这里编出一个签过名的 `setup.exe`。Windows 上的安装是下面两个之一。
-
-已经装了 Python 3 时，用管理员 PowerShell：
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\windows\install.ps1
-```
-
-要做成安装包：安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，打开 `windows/USBGuardian.iss`，点 Compile。得到的 `setup.exe` 会把文件拷进 `C:\Program Files\USBGuardian`，并注册开机任务。
-
-卸掉：管理员运行 `windows\uninstall.ps1`，或在「应用和功能」里卸载。
-
-## 装好之后怎么确认
+控制端：
 
 ```bash
-python3 main.py --self-test
-python3 main.py
+./c/usbguardian control
 ```
 
-`--self-test` 用三条固定样本检查规则，不代表这台机器正被攻击。`python3 main.py` 只列出当前真实插着的设备。
+终端：
+
+```bash
+./c/usbguardian agent
+```
+
+root 登录后只能下发 `rescan`、`vuln-scan`、`screenshot`。终端上的 C 程序执行这三项。没有图形会话时，截图会说明原因，不会造一张假图。
+
+控制通道是内网 HTTP，不要暴露到公网。
 
 ## 规则
 
 | 编号 | 做什么 |
 | --- | --- |
-| R001 | 键盘输入速率超过 30，或报文大于 64 字节 |
-| R002 | 存储设备厂商不在允许名单，或扇区大小不是 512 |
-| R003 | USB 网卡 MAC 不在白名单 |
-| R004 | 出现键盘接口。普通键盘也会记一条低危 |
+| R001 | 键盘输入速率超过 30 |
 | R005 | 同一设备同时是键盘和存储 |
+| R006 | 名字像 U 盘，却有键盘接口 |
+| B001 | 同一设备先是存储，随后变成键盘 |
 
-允许的存储厂商在 `config/settings.yaml`。网卡白名单在 `config/mac_whitelist.txt`。
+样本只在 `self-test` 和页面的回放里，不是本机正被攻击。
 
 ## 还没有
 
 - 没有内核驱动，没有 eBPF。
-- 不读取键盘按键内容。输入速率只有样本或外部采集才有。
-- Windows 的 `setup.exe` 要在 Windows 上用 Inno Setup 编译，仓库里是脚本，不是编好的安装包。
+- 不读取键盘按键内容。
+- Windows 安装包要在 Windows 上编译，仓库里没有签过名的 exe。
 
 联系：them0on@163.com

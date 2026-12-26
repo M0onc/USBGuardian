@@ -3,7 +3,7 @@
 set -euo pipefail
 PREFIX="${PREFIX:-/opt/usbguardian}"
 UNIT_DIR="${UNIT_DIR:-/lib/systemd/system}"
-if [[ ! -d "$PREFIX/control" ]]; then
+if [[ ! -x "$PREFIX/usbguardian" ]]; then
   echo "没有找到控制端：$PREFIX" >&2
   exit 1
 fi
@@ -19,7 +19,7 @@ if [[ ! -f "$PREFIX/data/uninstall.ok" ]]; then
     stty echo || true
     printf "\n"
   fi
-  printf "%s\n" "$USBG_ADMIN_PASSWORD" | python3 "$PREFIX/control/guard.py" --unlock
+  printf "%s\n" "$USBG_ADMIN_PASSWORD" | UG_ROOT="$PREFIX" "$PREFIX/usbguardian" guard --unlock
 fi
 if [[ "$(id -u)" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now usbguardian.service || true
