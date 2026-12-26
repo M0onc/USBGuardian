@@ -1,37 +1,73 @@
 # USBGuardian
 
-USB 设备接入检测。读本机 `/sys/bus/usb/devices`，用规则库判断键盘、存储、USB 网卡，以及「键盘 + 存储」复合设备。
+USB 接入审计。安装后在后台看着新插上的设备，按规则把告警写进日志。不抓键盘报文，也不自动把设备卸掉。
 
-## 现在能做什么
+## Linux 安装包
 
-- 扫描本机 USB 设备，没有设备时列表为空，不会编造一台。
-- 按 `config/rules.json` 出告警。缺字段的条件不命中。
-- `python3 main.py --self-test` 用三条固定样本验证规则。
-- `python3 main.py` 打印一份 JSON。
-- 默认只审计。程序不会自动卸载 USB，避免把正在使用的键盘卸掉。
+在仓库根目录：
 
-## 怎么运行
+```bash
+bash packaging/build-deb.sh
+sudo dpkg -i dist/usbguardian_1.3.0_all.deb
+```
+
+装好以后服务名是 `usbguardian`。日志在 `/opt/usbguardian/logs/detection.log`。
+
+卸掉：
+
+```bash
+sudo dpkg -r usbguardian
+```
+
+不想打 deb，也可以：
+
+```bash
+sudo ./install.sh
+sudo ./uninstall.sh
+```
+
+依赖只有系统里的 `python3`。
+
+## Windows
+
+这台打包环境是 Linux，不能在这里编出一个签过名的 `setup.exe`。Windows 上的安装是下面两个之一。
+
+已经装了 Python 3 时，用管理员 PowerShell：
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\windows\install.ps1
+```
+
+要做成安装包：安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，打开 `windows/USBGuardian.iss`，点 Compile。得到的 `setup.exe` 会把文件拷进 `C:\Program Files\USBGuardian`，并注册开机任务。
+
+卸掉：管理员运行 `windows\uninstall.ps1`，或在「应用和功能」里卸载。
+
+## 装好之后怎么确认
 
 ```bash
 python3 main.py --self-test
 python3 main.py
 ```
 
-不需要先装第三方包。装了 PyYAML 时用它读配置，否则用内置解析。
+`--self-test` 用三条固定样本检查规则，不代表这台机器正被攻击。`python3 main.py` 只列出当前真实插着的设备。
 
-## 以前为什么跑不起来
+## 规则
 
-- 入口引用 `core.device_monitor`，文件却写在 `Core/cevice_monitoe.py`，而且用了没导入的 `time`、`datetime`。
-- 规则是条件数组，分析器却去读不存在的 `rule["field"]`。
-- 告警被当成字符串，告警模块却按字典取 `rule_id`。
-- 中心服务引用了仓库里没有的数据库、鉴权模块。
-- `edge_agent` 里的 eBPF 把 tracepoint 参数当成 `pt_regs`，不能安全加载，所以现在不加载它。
+| 编号 | 做什么 |
+| --- | --- |
+| R001 | 键盘输入速率超过 30，或报文大于 64 字节 |
+| R002 | 存储设备厂商不在允许名单，或扇区大小不是 512 |
+| R003 | USB 网卡 MAC 不在白名单 |
+| R004 | 出现键盘接口。普通键盘也会记一条低危 |
+| R005 | 同一设备同时是键盘和存储 |
 
-## 还没做
+允许的存储厂商在 `config/settings.yaml`。网卡白名单在 `config/mac_whitelist.txt`。
 
-- 不抓键盘报文。输入速率只出现在样本或外部采集里。
-- 不做内核模块，也不从网页上拔设备。
+## 还没有
 
-This is a userspace USB attach detector. It audits devices and replays three samples. It does not claim a keyboard interface and does not unload devices.
+- 没有内核驱动，没有 eBPF。
+- 不读取键盘按键内容。输入速率只有样本或外部采集才有。
+- Windows 的 `setup.exe` 要在 Windows 上用 Inno Setup 编译，仓库里是脚本，不是编好的安装包。
 
 联系：them0on@163.com
