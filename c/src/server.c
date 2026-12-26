@@ -70,7 +70,7 @@ static StateRec g_state[MAX_STATE];
 static int g_state_n;
 static char g_sessions[MAX_SESSIONS][65];
 static int g_session_n;
-static char g_findings[MAX_AGENTS][800];
+static char g_findings[MAX_AGENTS][1600];
 static int g_next_task = 1;
 static char g_root[512];
 static char g_enroll[80];
@@ -230,7 +230,8 @@ static void json_escape_buf(char *out, size_t n, const char *text) {
 }
 
 static int kind_ok(const char *kind) {
-    return strcmp(kind, "rescan") == 0 || strcmp(kind, "vuln-scan") == 0 || strcmp(kind, "screenshot") == 0;
+    return strcmp(kind, "rescan") == 0 || strcmp(kind, "vuln-scan") == 0 || strcmp(kind, "fw-audit") == 0 ||
+           strcmp(kind, "screenshot") == 0;
 }
 
 static void fill_device(JVal *node, UgDevice *device) {
@@ -241,7 +242,12 @@ static void fill_device(JVal *node, UgDevice *device) {
     snprintf(device->name, sizeof device->name, "%s", ug_jstr(node, "name"));
     snprintf(device->manufacturer, sizeof device->manufacturer, "%s", ug_jstr(node, "manufacturer"));
     snprintf(device->mac, sizeof device->mac, "%s", ug_jstr(node, "mac"));
+    snprintf(device->serial, sizeof device->serial, "%s", ug_jstr(node, "serial"));
+    snprintf(device->speed, sizeof device->speed, "%s", ug_jstr(node, "speed"));
     device->dev_class = (int)ug_jnum(node, "class", 0);
+    device->dev_subclass = (int)ug_jnum(node, "subclass", 0);
+    device->dev_protocol = (int)ug_jnum(node, "protocol", 0);
+    device->num_configs = (int)ug_jnum(node, "configs", 0);
     device->input_rate = (int)ug_jnum(node, "inputRate", 0);
     device->packet_size = (int)ug_jnum(node, "packetSize", 0);
     device->sector_size = (int)ug_jnum(node, "sectorSize", 0);
@@ -249,6 +255,7 @@ static void fill_device(JVal *node, UgDevice *device) {
     if (ifs && ifs->type == 'a') {
         for (JVal *iface = ifs->child; iface && device->iface_count < UG_MAX_IFACE; iface = iface->next) {
             device->ifaces[device->iface_count].cls = (int)ug_jnum(iface, "class", 0);
+            device->ifaces[device->iface_count].sub = (int)ug_jnum(iface, "subclass", 0);
             device->ifaces[device->iface_count].proto = (int)ug_jnum(iface, "protocol", 0);
             device->iface_count++;
         }
@@ -351,16 +358,38 @@ static void page(int fd) {
     const char *html =
         "<!doctype html><html lang=zh-CN><meta charset=utf-8><title>USBGuardian 控制端</title>"
         "<body style=\"font-family:sans-serif;background:#f3f1eb;color:#1c1b17;max-width:720px;margin:24px auto\">"
-        "<h1>USBGuardian</h1><p>C 控制端。管理员是 root。远程动作只有复查、漏洞基线、截图，没有任意命令。</p>"
+        "<h1>USBGuardian</h1><p>管理员是 root。可以下发检测阈值和要关闭的规则号，不能下发命令。</p>"
         "<form id=f><input id=pw type=password placeholder=root口令 style=\"min-height:44px;width:100%\">"
-        "<button style=\"min-height:44px;margin-top:8px\">进入</button></form><pre id=out></pre>"
+        "<button style=\"min-height:44px;margin-top:8px\">进入</button></form>"
+        "<div id=box style=\"display:none\">"
+        "<p>高危速率 <input id=rate value=30 style=\"width:4em\"> 报文上限 <input id=pkt value=64 style=\"width:4em\"></p>"
+        "<p>允许厂商 <input id=vendors value=\"0x0781,0x090c\" style=\"width:100%\"></p>"
+        "<p>关闭规则 <input id=off placeholder=\"R004,H032\" style=\"width:100%\"></p>"
+        "<button id=push type=button style=\"min-height:44px\">下发规则</button>"
+        "<p>终端 ID <input id=agent style=\"width:12em\"> "
+        "<button type=button data-k=rescan>复查</button> <button type=button data-k=vuln-scan>基线</button> "
+        "<button type=button data-k=fw-audit>防火墙</button> <button type=button data-k=screenshot>截图</button></p>"
+        "</div><pre id=out></pre>"
         "<script>const o=document.getElementById('out');let token='';"
+        "function split(v){return v.split(',').map(s=>s.trim()).filter(Boolean);}"
         "document.getElementById('f').onsubmit=async(e)=>{e.preventDefault();"
         "const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},"
         "body:JSON.stringify({username:'root',password:document.getElementById('pw').value})});"
-        "const d=await r.json(); if(!r.ok){o.textContent=d.error||'口令不对';return;} token=d.token; load();};"
+        "const d=await r.json(); if(!r.ok){o.textContent=d.error||'口令不对';return;} token=d.token;"
+        "document.getElementById('box').style.display='block'; load();};"
         "async function load(){const r=await fetch('/api/overview',{headers:{'X-Admin-Token':token}});"
         "const d=await r.json(); o.textContent=JSON.stringify(d,null,2);}"
+        "document.getElementById('push').onclick=async()=>{"
+        "const body={rateHigh:Number(document.getElementById('rate').value),rateMedium:16,"
+        "packetMax:Number(document.getElementById('pkt').value),allowVendors:split(document.getElementById('vendors').value),"
+        "disabled:split(document.getElementById('off').value)};"
+        "const r=await fetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':token},"
+        "body:JSON.stringify(body)}); const d=await r.json(); o.textContent=JSON.stringify(d,null,2);};"
+        "document.querySelectorAll('[data-k]').forEach(b=>b.onclick=async()=>{"
+        "const r=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':token},"
+        "body:JSON.stringify({kind:b.dataset.k,agentId:document.getElementById('agent').value})});"
+        "const d=await r.json(); o.textContent=JSON.stringify(d,null,2);});"
+        "setInterval(()=>{if(token)load();},5000);"
         "</script></body></html>";
     char head[160];
     int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
@@ -490,6 +519,39 @@ static void handle(int fd, const char *method, const char *path, const char *hea
         send_json(fd, 200, "{\"ok\":true}");
         return;
     }
+    if ((strcmp(method, "GET") == 0 && (strcmp(path, "/api/policy") == 0 || strcmp(path, "/api/rules") == 0)) ||
+        (strcmp(method, "POST") == 0 && strcmp(path, "/api/rules") == 0)) {
+        int as_agent = strcmp(path, "/api/policy") == 0 && agent_by_token(bearer);
+        int as_admin = strcmp(path, "/api/rules") == 0 && admin_ok(admin);
+        if (!as_agent && !as_admin) {
+            send_json(fd, 401, "{\"error\":\"没有权限\"}");
+            return;
+        }
+        if (strcmp(method, "POST") == 0) {
+            char err[80];
+            if (!parsed || ug_policy_apply_json(root, err, sizeof err) != 0) {
+                char body[160];
+                snprintf(body, sizeof body, "{\"error\":\"%s\"}", parsed ? err : "规则无效");
+                send_json(fd, 400, body);
+                return;
+            }
+            char dir[540], file[560];
+            snprintf(dir, sizeof dir, "%s/data", g_root);
+            ensure_dir(dir);
+            snprintf(file, sizeof file, "%s/policy.json", dir);
+            if (ug_policy_save_file(file) != 0) {
+                send_json(fd, 500, "{\"error\":\"规则没有写下去\"}");
+                return;
+            }
+        }
+        char body[2048];
+        if (ug_policy_format(body, sizeof body) != 0) {
+            send_json(fd, 500, "{\"error\":\"规则格式失败\"}");
+            return;
+        }
+        send_json(fd, 200, body);
+        return;
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/command") == 0) {
         if (!admin_ok(admin)) {
             send_json(fd, 401, "{\"error\":\"管理口令不对\"}");
@@ -498,7 +560,7 @@ static void handle(int fd, const char *method, const char *path, const char *hea
         const char *kind = parsed ? ug_jstr(root, "kind") : "";
         const char *agent_id = parsed ? ug_jstr(root, "agentId") : "";
         if (!kind_ok(kind)) {
-            send_json(fd, 400, "{\"error\":\"只允许复查、漏洞基线、截图\"}");
+            send_json(fd, 400, "{\"error\":\"只允许复查、漏洞基线、防火墙审计、截图\"}");
             return;
         }
         int found = 0;
@@ -634,6 +696,10 @@ int ug_cmd_control(int argc, char **argv) {
         return 1;
     }
     load_store();
+    ug_policy_reset();
+    char pol[560];
+    snprintf(pol, sizeof pol, "%s/data/policy.json", g_root);
+    ug_policy_load_file(pol);
 #ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -729,6 +795,11 @@ static int run_task(const char *kind, char *detail, size_t detail_n, char *findi
         snprintf(detail, detail_n, "基线检查已完成");
         return 0;
     }
+    if (strcmp(kind, "fw-audit") == 0) {
+        ug_host_text(findings, findings_n, "FW");
+        snprintf(detail, detail_n, "防火墙审计已完成");
+        return 0;
+    }
     if (strcmp(kind, "screenshot") == 0) {
         char path[512];
         char dir[540];
@@ -805,6 +876,17 @@ int ug_cmd_agent(int argc, char **argv) {
                 fclose(tf);
             }
         }
+        {
+            char presp[4096], parena[8192], perr[80];
+            int pcode = http_post(base, "/api/policy", token, "", NULL, presp, sizeof presp);
+            JVal *pcfg = NULL;
+            if (pcode == 200 && ug_json_parse(presp, strlen(presp), parena, sizeof parena, &pcfg, perr, sizeof perr) == 0 &&
+                ug_policy_apply_json(pcfg, perr, sizeof perr) == 0) {
+                char ppath[560];
+                snprintf(ppath, sizeof ppath, "%s/config/policy.json", g_root);
+                ug_policy_save_file(ppath);
+            }
+        }
         UgDevice devices[UG_MAX_DEVICE];
         int count = ug_enum(devices, UG_MAX_DEVICE);
         char *report = malloc(32 * 1024);
@@ -814,11 +896,17 @@ int ug_cmd_agent(int argc, char **argv) {
         for (int i = 0; i < count && k < 30000; i++) {
             k += (size_t)snprintf(report + k, 32768 - k,
                                   "%s{\"id\":\"%s\",\"vendorId\":\"%s\",\"productId\":\"%s\",\"name\":\"%s\","
-                                  "\"interfaces\":[",
-                                  i ? "," : "", devices[i].id, devices[i].vendor, devices[i].product, devices[i].name);
+                                  "\"manufacturer\":\"%s\",\"serial\":\"%s\",\"class\":%d,\"subclass\":%d,\"protocol\":%d,"
+                                  "\"configs\":%d,\"speed\":\"%s\",\"inputRate\":%d,\"packetSize\":%d,\"sectorSize\":%d,"
+                                  "\"mac\":\"%s\",\"interfaces\":[",
+                                  i ? "," : "", devices[i].id, devices[i].vendor, devices[i].product, devices[i].name,
+                                  devices[i].manufacturer, devices[i].serial, devices[i].dev_class, devices[i].dev_subclass,
+                                  devices[i].dev_protocol, devices[i].num_configs, devices[i].speed, devices[i].input_rate,
+                                  devices[i].packet_size, devices[i].sector_size, devices[i].mac);
             for (int j = 0; j < devices[i].iface_count; j++) {
-                k += (size_t)snprintf(report + k, 32768 - k, "%s{\"class\":%d,\"protocol\":%d}", j ? "," : "",
-                                      devices[i].ifaces[j].cls, devices[i].ifaces[j].proto);
+                k += (size_t)snprintf(report + k, 32768 - k, "%s{\"class\":%d,\"subclass\":%d,\"protocol\":%d}",
+                                      j ? "," : "", devices[i].ifaces[j].cls, devices[i].ifaces[j].sub,
+                                      devices[i].ifaces[j].proto);
             }
             k += (size_t)snprintf(report + k, 32768 - k, "]}");
         }
@@ -849,7 +937,7 @@ int ug_cmd_agent(int argc, char **argv) {
                 }
                 kind[i] = 0;
             }
-            char detail[180], findings[480], result[900];
+            char detail[180], findings[1200], result[1500];
             run_task(kind, detail, sizeof detail, findings, sizeof findings);
             for (char *p = detail; *p; p++)
                 if (*p == '"' || *p == '\\' || *p == '\n' || *p == '\r') *p = ' ';
