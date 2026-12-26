@@ -196,6 +196,11 @@ int ug_eval(const UgDevice *device, const UgDevice *previous, UgAlert *out, int 
         add_alert(out, &count, max_out, device, "R007", "多个键盘接口", "高危", "interface.keyboard_count",
                   "同一设备暴露了多个键盘接口。", evidence);
     }
+    if (device->keys[0]) {
+        snprintf(evidence, sizeof evidence, "报文 %s", device->keys);
+        add_alert(out, &count, max_out, device, "R008", "可疑键盘报文", "高危", "hid.report",
+                  "只在新插入设备像 BadUSB 或输入过快时留下的启动协议报文。普通键盘不会有这条。", evidence);
+    }
     return count;
 }
 
@@ -250,6 +255,36 @@ static void read_ifaces(const char *sys, const char *id, UgDevice *device) {
     closedir(dir);
 }
 
+static void apply_kernel_line(UgDevice *devs, int n, const char *line) {
+    unsigned vid = 0, pid = 0, reports = 0, window_ms = 0;
+    char hex[80];
+    int is_keys = 0;
+    int is_rate = 0;
+    if (sscanf(line, "keys vid=%x pid=%x hex=%79s", &vid, &pid, hex) == 3) is_keys = 1;
+    else if (sscanf(line, "rate vid=%x pid=%x reports=%u window_ms=%u", &vid, &pid, &reports, &window_ms) == 4)
+        is_rate = 1;
+    else return;
+    for (int i = 0; i < n; i++) {
+        unsigned dv = 0, dp = 0;
+        sscanf(devs[i].vendor, "0x%x", &dv);
+        sscanf(devs[i].product, "0x%x", &dp);
+        if (dv != vid || dp != pid) continue;
+        if (is_keys) copy_str(devs[i].keys, sizeof devs[i].keys, hex);
+        if (is_rate && window_ms) {
+            int rate = (int)((reports * 1000ull) / window_ms);
+            if (rate > devs[i].input_rate) devs[i].input_rate = rate;
+        }
+    }
+}
+
+static void merge_kernel_proc(UgDevice *devs, int n) {
+    FILE *f = fopen("/proc/usbguardian", "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) apply_kernel_line(devs, n, line);
+    fclose(f);
+}
+
 int ug_enum(UgDevice *out, int max_out) {
     const char *sys = "/sys/bus/usb/devices";
     DIR *dir = opendir(sys);
@@ -285,6 +320,7 @@ int ug_enum(UgDevice *out, int max_out) {
         count++;
     }
     closedir(dir);
+    merge_kernel_proc(out, count);
     return count;
 }
 #else
@@ -568,8 +604,13 @@ static void write_device(FILE *out, const UgDevice *device) {
     json_escape(out, device->vendor);
     fputs(",\"productId\":", out);
     json_escape(out, device->product);
-    fprintf(out, ",\"keyboard\":%s,\"storage\":%s,\"network\":%s}", device->has_keyboard ? "true" : "false",
+    fprintf(out, ",\"keyboard\":%s,\"storage\":%s,\"network\":%s", device->has_keyboard ? "true" : "false",
             device->has_storage ? "true" : "false", device->has_network ? "true" : "false");
+    if (device->keys[0]) {
+        fputs(",\"keys\":", out);
+        json_escape(out, device->keys);
+    }
+    fputc('}', out);
 }
 
 static int high_count(const UgAlert *alerts, int n) {
@@ -602,7 +643,7 @@ int ug_self_test(void) {
     }
     char arena[8192], err[64];
     JVal *root = NULL;
-    const char *sample = "{\"hostname\":\"pc\",\"n\":2}";
+    const char *sample = "{\"hostname\":\"pc\",\"n\"::2}";
     if (ug_json_parse(sample, strlen(sample), arena, sizeof arena, &root, err, sizeof err) != 0 ||
         strcmp(ug_jstr(root, "hostname"), "pc") != 0 || ug_jnum(root, "n", 0) != 2) {
         fprintf(stderr, "self-test failed: json\n");
@@ -638,6 +679,23 @@ int ug_self_test(void) {
         high_count(disk_alerts, ns) != 0 || !has_rule(nic_alerts, nn, "R003") || !has_rule(named_alerts, nname, "R006") ||
         !has_rule(switch_alerts, nsw, "B001")) {
         fprintf(stderr, "self-test failed: rules\n");
+        return 1;
+    }
+    copy_str(named.keys, sizeof named.keys, "0000041a00000000");
+    UgAlert key_alerts[UG_MAX_ALERT];
+    int nk = ug_eval_mac(&named, rootdir, NULL, key_alerts, UG_MAX_ALERT);
+    UgDevice plain;
+    memset(&plain, 0, sizeof plain);
+    copy_str(plain.id, sizeof plain.id, "sample-plain");
+    copy_str(plain.name, sizeof plain.name, "普通键盘");
+    plain.ifaces[0].cls = 3;
+    plain.ifaces[0].proto = 1;
+    plain.iface_count = 1;
+    ug_derive(&plain);
+    UgAlert plain_alerts[UG_MAX_ALERT];
+    int np = ug_eval_mac(&plain, rootdir, NULL, plain_alerts, UG_MAX_ALERT);
+    if (!has_rule(key_alerts, nk, "R008") || has_rule(plain_alerts, np, "R008")) {
+        fprintf(stderr, "self-test failed: key capture policy\n");
         return 1;
     }
     puts("self-test ok");
@@ -717,10 +775,11 @@ int ug_write_scan(FILE *out) {
           "{\"id\":\"R001\",\"name\":\"键盘宏注入\",\"type\":\"HID\",\"description\":\"输入速率超过 30 记高危。\"},"
           "{\"id\":\"R005\",\"name\":\"键盘与存储复合\",\"type\":\"COMPOSITE\",\"description\":\"同一设备同时是键盘和存储。\"},"
           "{\"id\":\"R006\",\"name\":\"U 盘名字却是键盘\",\"type\":\"BADUSB\",\"description\":\"名字像闪存盘，却有键盘接口。\"},"
+          "{\"id\":\"R008\",\"name\":\"可疑键盘报文\",\"type\":\"HID\",\"description\":\"只有 BadUSB 形态或过快的新键盘才留下报文。\"},"
           "{\"id\":\"B001\",\"name\":\"存储改成键盘\",\"type\":\"BADUSB\",\"description\":\"同一设备先存储后键盘。\"}"
           "],\"policy\":{\"defaultAction\":\"audit\",\"allowVendors\":[\"0x0781\",\"0x090c\"],\"note\":",
           out);
-    json_escape(out, "检测引擎是 C 程序。默认只审计，不自动卸载设备。远程动作只有复查、漏洞基线和截图。");
+    json_escape(out, "检测引擎是 C。键盘内容只在新设备像 BadUSB 或输入过快时保留，普通键盘不记录。远程动作只有复查、漏洞基线和截图。");
     fputs("}}\n", out);
     return 0;
 }
