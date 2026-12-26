@@ -1,5 +1,6 @@
 {
-  "version": "1.3.0",
+  "version": "1.0.0",
+  "note": "C 引擎不解析这个文件。规则写在 c/src/engine.c。这里只用来标明安装根目录，并给人查阅。",
   "rules": [
     {
       "id": "R001",
@@ -43,9 +44,45 @@
       "id": "R005",
       "name": "键盘与存储复合",
       "type": "COMPOSITE",
-      "description": "同一设备同时提供键盘和存储，这是常见的伪装输入设备形态。",
+      "description": "同一设备同时提供键盘和存储，这是常见的 BadUSB 形态。",
       "conditions": [
         { "field": "interface.composite_hid_storage", "operator": "==", "value": true, "risk_level": "高危" }
+      ]
+    },
+    {
+      "id": "R006",
+      "name": "U 盘名字却是键盘",
+      "type": "BADUSB",
+      "description": "设备名称像闪存盘，却暴露了键盘接口。",
+      "conditions": [
+        { "field": "device.storage_named_keyboard", "operator": "==", "value": true, "risk_level": "高危" }
+      ]
+    },
+    {
+      "id": "R007",
+      "name": "多个键盘接口",
+      "type": "BADUSB",
+      "description": "同一设备暴露了多个键盘接口。",
+      "conditions": [
+        { "field": "interface.keyboard_count", "operator": ">", "value": 1, "risk_level": "高危" }
+      ]
+    },
+    {
+      "id": "R008",
+      "name": "可疑键盘报文",
+      "type": "HID",
+      "description": "新键盘像 BadUSB，或 3 秒内超过每秒 30 个报文时，才留下最多 4 个启动协议报文。",
+      "conditions": [
+        { "field": "hid.report", "operator": "present", "value": true, "risk_level": "高危" }
+      ]
+    },
+    {
+      "id": "B001",
+      "name": "存储改成键盘",
+      "type": "BADUSB",
+      "description": "同一设备先是存储，随后变成键盘。",
+      "conditions": [
+        { "field": "interface.has_keyboard", "operator": "switched", "value": true, "risk_level": "高危" }
       ]
     }
   ]
