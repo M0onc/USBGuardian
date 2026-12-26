@@ -1,0 +1,9 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8787,
+  "enrollKey": "change-me",
+  "adminUser": "root",
+  "adminSalt": "",
+  "adminHash": "",
+  "adminIters": 120000
+}
