@@ -1,31 +1,37 @@
-# 用管理员 PowerShell 运行。需要本机已安装 Python 3 并在 PATH 里。
+# 用管理员 PowerShell 运行。需要已经编好的 c\usbguardian.exe。
+# 本机有 gcc 时会先尝试编译。不需要 Python。
 #Requires -Version 5.0
 $ErrorActionPreference = "Stop"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Error "请用管理员身份打开 PowerShell，再运行 .\install.ps1"
 }
-$python = (Get-Command python -ErrorAction SilentlyContinue).Source
-if (-not $python) {
-    Write-Error "没有找到 python。先安装 Python 3，勾选 Add python.exe to PATH，然后重开终端。"
-}
 $root = Split-Path -Parent $PSScriptRoot
+$src = Join-Path $root "c"
+$built = Join-Path $src "usbguardian.exe"
+if (Get-Command gcc -ErrorAction SilentlyContinue) {
+    Push-Location $src
+    & gcc -std=c11 -O2 -o usbguardian.exe src\crypto.c src\engine.c src\json.c src\main.c src\server.c -lsetupapi -lcfgmgr32 -lgdi32 -luser32 -ladvapi32
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "gcc 编译失败" }
+    Pop-Location
+}
+if (-not (Test-Path $built)) {
+    Write-Error "没有 c\usbguardian.exe。在装了 MinGW 或 MSVC 的 Windows 上，进入 c 目录编译后再运行。"
+}
 $dest = Join-Path $env:ProgramFiles "USBGuardian"
-$same = $false
-if (Test-Path $dest) {
-    $same = ((Resolve-Path $root).Path -eq (Resolve-Path $dest).Path)
+New-Item -ItemType Directory -Force -Path (Join-Path $dest "config"), (Join-Path $dest "logs"), (Join-Path $dest "data") | Out-Null
+Copy-Item $built (Join-Path $dest "usbguardian.exe") -Force
+foreach ($name in @("rules.json", "mac_whitelist.txt", "control.json", "agent.json")) {
+    Copy-Item (Join-Path $root "config\$name") (Join-Path $dest "config") -Force
 }
-if (-not $same) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $dest "core"), (Join-Path $dest "config"), (Join-Path $dest "logs") | Out-Null
-    Copy-Item (Join-Path $root "main.py") $dest -Force
-    Copy-Item (Join-Path $root "core\*.py") (Join-Path $dest "core") -Force
-    Copy-Item (Join-Path $root "config\rules.json") (Join-Path $dest "config") -Force
-    Copy-Item (Join-Path $root "config\settings.yaml") (Join-Path $dest "config") -Force
-    Copy-Item (Join-Path $root "config\mac_whitelist.txt") (Join-Path $dest "config") -Force
-}
-$action = New-ScheduledTaskAction -Execute $python -Argument "main.py --watch" -WorkingDirectory $dest
+$exe = Join-Path $dest "usbguardian.exe"
+$action = New-ScheduledTaskAction -Execute $exe -Argument "watch" -WorkingDirectory $dest
 $trigger = New-ScheduledTaskTrigger -AtStartup
 Register-ScheduledTask -TaskName "USBGuardian" -Action $action -Trigger $trigger -RunLevel Highest -Force | Out-Null
+$env:UG_ROOT = $dest
+$pass = -join ((1..8) | ForEach-Object { "{0:x2}" -f (Get-Random -Maximum 256) })
+$pass | & $exe set-admin
+if ($LASTEXITCODE -ne 0) { Write-Error "没能写入 root 口令" }
 Write-Output "已安装到 $dest"
 Write-Output "开机任务名：USBGuardian。日志：$dest\logs\detection.log"
-Write-Output "立刻跑一次自测：& '$python' '$dest\main.py' --self-test"
+Write-Output "root 管理员口令（只显示这一次）：$pass"
